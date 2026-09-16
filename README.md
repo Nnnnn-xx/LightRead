@@ -1,0 +1,83 @@
+# LightRead
+
+一个 Windows 桌面阅读器。正文来自局域网里的 Legado Web 服务；阅读界面伪装成屏幕背景的一部分，可以随时消失、随时唤起。
+
+给"不能在屏幕上看小说"的场合用：不进任务栏/托盘/Alt+Tab，不被录屏捕获，鼠标一移开就消失，回到原位双击唤回。
+
+## 下载
+
+到 [Releases](https://github.com/cangming99/LightRead/releases) 下载，两个包选一个：
+
+| 文件 | 大小 | 需要先装什么 |
+|---|---|---|
+| `...-win-x64-standalone.exe` | 约 57 MB | 什么都不用装，拷过去双击即用 |
+| `...-win-x64-needs-dotnet9.exe` | 约 0.4 MB | [.NET 桌面运行时 9](https://dotnet.microsoft.com/download/dotnet/9.0) |
+
+第一次启动会落在设置页，填上你的 Legado 服务端地址即可。
+
+## 使用
+
+| 操作 | 效果 |
+|---|---|
+| `Alt+H` | 总开关：关闭时窗口强制隐藏，其余快捷键一律失效 |
+| 鼠标移开阅读窗 | 自动隐藏，原位留一个唤起区 |
+| 在唤起区内双击 | 唤回阅读窗 |
+| 滚轮 | 翻页 |
+| `Alt+←` / `Alt+→` | 上一页 / 下一页 |
+| `Alt+↑` / `Alt+↓` | 上一章 / 下一章 |
+| 阅读页右键 | 目录 / 书架 / 设置 / 退出程序 |
+| 按住拖动 | 移动阅读窗 |
+| 管理窗标题栏右侧「设置」 | 书架页与设置页互切 |
+
+外观页顶部的「阅读窗行为」有两条：**窗口置顶**（关掉后会被别的窗口盖住）、**常显阅读页**（不随鼠标移开而隐藏，便于边改外观边看结果）。
+
+## 能力
+
+**伪装** 无边框，配色与字体全可配，能和背景融为一体；带放大镜的全局取色器；总开关关闭时强制隐藏且其余快捷键失效；隐藏后原位留一个唤起区，只有区内双击能唤回，区外双击完全穿透。
+
+**阅读** 从 Legado 读书架、目录、正文，并把进度写回服务端；阅读位置存为「章节 + 章内字符偏移」的锚点，改字号、行距、窗口大小都不会丢；滚轮翻页、方向键翻页翻章、目录层（带搜索与"回到当前章"）、可配的页脚进度。
+
+**管理** 书架页与设置页（常规 / 外观 / 快捷键 / 服务端），支持多套外观方案。
+
+## 配置
+
+配置写在 exe 同目录的 `config.json`，退出时保存，分两部分：
+
+- **`Profiles`** —— 外观方案：背景色、文字颜色、字体、字号、行距、段间距、字距、正文与页脚的四边距、页脚显示内容
+- **`Behavior`** —— 行为：服务端地址、五个全局快捷键、滚轮方向、段首缩进、两个窗口的位置与尺寸、管理窗主题、窗口置顶、阅读页常显
+
+## 从源码构建
+
+需要 .NET 9 SDK。
+
+```powershell
+dotnet run --project src/LightRead.App
+dotnet build LightRead.sln
+dotnet test LightRead.sln
+```
+
+打成可分发的单文件：
+
+```powershell
+# 自包含：目标机器不需要装运行时
+dotnet publish src/LightRead.App/LightRead.App.csproj -c Release -r win-x64 `
+  --self-contained true -p:PublishSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+  -o release/standalone
+
+# 框架依赖：体积小，目标机器需要 .NET 桌面运行时 9
+dotnet publish src/LightRead.App/LightRead.App.csproj -c Release -r win-x64 `
+  --self-contained false -p:PublishSingleFile=true `
+  -o release/lite
+```
+
+## 结构
+
+```
+src/LightRead.App           WPF 界面与 Win32 互操作
+src/LightRead.Core          与界面无关的逻辑（配置、Legado 客户端、清洗、分页、状态机）
+tests/LightRead.Core.Tests  单元测试
+tools/IconGen               图标生成器
+assets/                     图标源文件与 .ico
+CONTEXT.md                  术语表
+```

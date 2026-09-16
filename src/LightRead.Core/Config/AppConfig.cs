@@ -1,0 +1,174 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using LightRead.Core.Progress;
+
+namespace LightRead.Core.Config;
+
+/// <summary>页脚显示内容。</summary>
+public sealed record FooterOptions
+{
+    public bool ShowChapterProgress { get; init; } = true;
+
+    /// <summary>本章进度按百分比显示；关掉就按页码显示（"3/12"）。</summary>
+    public bool ChapterProgressAsPercent { get; init; }
+
+    public bool ShowBookProgress { get; init; } = true;
+}
+
+/// <summary>一套外观配置。外观类的项都随配置走，行为类的项全局唯一。</summary>
+public sealed record AppearanceProfile
+{
+    public string Name { get; init; } = "默认";
+
+    public string Background { get; init; } = "#FFFFFFFF";
+
+    public string Foreground { get; init; } = "#FF000000";
+
+    public string FontFamily { get; init; } = "Microsoft YaHei UI";
+
+    public double FontSize { get; init; } = 16;
+
+    /// <summary>
+    /// 章节标题的字号。与正文字号独立——它同时决定标题占几行，
+    /// 而那又决定章节第一页能装多少正文。默认与正文同号。
+    /// </summary>
+    public double HeadingFontSize { get; init; } = 16;
+
+    /// <summary>章节标题的水平对齐。默认居中——靠位置与正文区分。</summary>
+    public HeadingAlignmentMode HeadingAlignment { get; init; } = HeadingAlignmentMode.Center;
+
+    /// <summary>章节标题是否加粗。默认不加粗。</summary>
+    public bool HeadingBold { get; init; }
+
+    /// <summary>行距倍数。</summary>
+    public double LineSpacing { get; init; } = 1.5;
+
+    /// <summary>
+/// 段间距，单位是【行高】的倍数：0.5 表示段落之间空半行。
+/// 与行距同为倍数，于是改字号时两者一起等比，不用分别重调。
+/// </summary>
+    public double ParagraphSpacing { get; init; }
+
+    /// <summary>字距，单位与字号一致。</summary>
+    public double LetterSpacing { get; init; }
+
+    /// <summary>
+    /// 页面四周留白（左、上、右、下），单位与字号一致。
+    /// 名字是 Margins 而不是 Margin：早期版本用的是单个数字 Margin，
+    /// 换个名字它就成了"未知字段"被 JSON 忽略，旧配置照常加载、其余设置不会丢，
+    /// 只有页边距回到默认（本来也得重设）。
+    /// </summary>
+    public PageMargins Margins { get; init; } = PageMargins.Uniform(10);
+
+    /// <summary>
+    /// 页脚自身的四周留白。与 <see cref="Margins"/>（正文区四边）相互独立：
+    /// 正文区那组决定正文离窗口和页脚多远，这一组决定页脚离窗口多远。
+    /// 默认值就是此前写死的 0 / 0 / 10 / 4，所以外观不变。
+    /// </summary>
+    public PageMargins FooterMargins { get; init; } = new(0, 0, 10, 4);
+
+
+    public FooterOptions Footer { get; init; } = new();
+}
+
+public sealed record WindowGeometry(double Width, double Height, double? Left, double? Top);
+
+/// <summary>页面四周留白。上下左右要能分别调，所以单独成一个类型。</summary>
+public readonly record struct PageMargins(double Left, double Top, double Right, double Bottom)
+{
+    public static PageMargins Uniform(double value) => new(value, value, value, value);
+}
+
+
+/// <summary>管理窗的配色。它是"正经干活"的地方，不参与阅读窗的伪装，所以不受外观配置影响。</summary>
+/// <summary>章节标题的水平对齐。</summary>
+public enum HeadingAlignmentMode
+{
+    /// <summary>与正文一样靠左。</summary>
+    Left,
+
+    /// <summary>居中。</summary>
+    Center,
+}
+
+public enum ManageThemeMode
+{
+    FollowSystem,
+    Light,
+    Dark,
+}
+
+/// <summary>全局唯一一份的行为配置。</summary>
+public sealed record BehaviorConfig
+{
+    /// <summary>默认留空：地址是装这台机器的人自己填的，不该由程序替他决定。</summary>
+    public string ServerAddress { get; init; } = string.Empty;
+
+    public string MasterSwitchHotkey { get; init; } = "Alt+H";
+
+    public string PreviousPageHotkey { get; init; } = "Alt+Left";
+
+    public string NextPageHotkey { get; init; } = "Alt+Right";
+
+    public string PreviousChapterHotkey { get; init; } = "Alt+Up";
+
+    public string NextChapterHotkey { get; init; } = "Alt+Down";
+
+    public bool WheelTurnsPages { get; init; } = true;
+
+    /// <summary>把每段开头自带的两个全角空格去掉。</summary>
+    public bool StripParagraphIndent { get; init; }
+
+    public WindowGeometry ReadingWindow { get; init; } = new(420, 320, null, null);
+
+    public WindowGeometry ManageWindow { get; init; } = new(920, 660, null, null);
+
+    /// <summary>管理窗配色，默认跟随系统。</summary>
+    public ManageThemeMode ManageTheme { get; init; } = ManageThemeMode.FollowSystem;
+
+    /// <summary>
+    /// 管理窗开着时是否保留阅读窗。默认关闭（打开管理窗就让阅读窗让开）；
+    /// 调外观时打开它，才能一边改配色一边看阅读页的实际效果。
+    /// </summary>
+    public bool KeepReadingVisible { get; init; }
+
+    /// <summary>阅读窗是否置顶。默认开——它本来就要压在其他窗口上面才藏得住。</summary>
+    public bool AlwaysOnTop { get; init; } = true;
+
+    public bool HasSeenOnboarding { get; init; }
+
+    public string? LastBookUrl { get; init; }
+
+    /// <summary>按书籍地址记的阅读锚点。</summary>
+    public Dictionary<string, ReadingAnchor> Positions { get; init; } = new(StringComparer.Ordinal);
+}
+
+public sealed record AppConfig
+{
+    public List<AppearanceProfile> Profiles { get; init; } = [new AppearanceProfile()];
+
+    public string CurrentProfileName { get; init; } = "默认";
+
+    public BehaviorConfig Behavior { get; init; } = new();
+
+    public AppearanceProfile CurrentProfile =>
+        Profiles.FirstOrDefault(p => p.Name == CurrentProfileName) ?? Profiles[0];
+
+    public AppConfig WithCurrentProfile(AppearanceProfile profile)
+    {
+        var index = Profiles.FindIndex(p => p.Name == profile.Name);
+        var profiles = new List<AppearanceProfile>(Profiles);
+        if (index >= 0)
+        {
+            profiles[index] = profile;
+        }
+        else
+        {
+            profiles.Add(profile);
+        }
+
+        return this with { Profiles = profiles };
+    }
+
+    public AppConfig WithBehavior(BehaviorConfig behavior) => this with { Behavior = behavior };
+}

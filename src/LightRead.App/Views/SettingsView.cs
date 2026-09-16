@@ -1,0 +1,798 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using LightRead.App.Interop;
+using LightRead.App.Services;
+using LightRead.Core.Config;
+
+namespace LightRead.App.Views;
+
+/// <summary>
+/// 设置页：分四个 tab——常规 / 外观 / 快捷键 / 服务端。
+///
+/// tab 条是手写的按钮条，不用 WPF 自带的 TabControl：它的选中态模板把背景写死成系统窗口色，
+/// 深色模式下会变成一块白，要压下去得整块换 ControlTemplate，代价大于收益。
+/// 这里复用已经跟随主题的按钮样式，选中态用一条下划线标出来。
+/// </summary>
+internal sealed class SettingsView : Grid
+{
+    private readonly AppHost _host;
+    private readonly ManagePalette _palette;
+
+    // 调色板里的共享画刷实例：换主题时它们自己变色，这里不用重新套一遍。
+    private readonly Brush Text;
+    private readonly Brush Dim;
+    private readonly Brush _strong;
+    private readonly Brush _warning;
+    private readonly Brush _surface;
+    private readonly Brush _border;
+
+    private readonly Grid _contentHost = new();
+    private readonly Dictionary<string, Button> _tabButtons = new();
+    private readonly Dictionary<string, ScrollViewer> _pages = new();
+
+    private readonly ComboBox _profiles = new();
+    private readonly ComboBox _themeCombo = new();
+    private readonly ComboBox _fontFamily = new();
+    private readonly TextBox _backgroundBox = new();
+    private readonly TextBox _foregroundBox = new();
+    private readonly Button _backgroundSwatch = new();
+    private readonly CheckBox _keepVisible = new();
+    private readonly Button _foregroundSwatch = new();
+    private readonly TextBox _fontSizeBox = new();
+    private readonly TextBox _headingFontSizeBox = new();
+    private readonly TextBox _paragraphSpacingBox = new();
+    private readonly CheckBox _headingBold = new();
+    private readonly ComboBox _headingAlign = new();
+    private readonly TextBox _lineSpacingBox = new();
+    private readonly TextBox _letterSpacingBox = new();
+    private readonly TextBox _marginLeft = new();
+    private readonly TextBox _marginTop = new();
+    private readonly TextBox _marginRight = new();
+    private readonly TextBox _marginBottom = new();
+    private readonly CheckBox _footerChapter = new();
+    private readonly CheckBox _footerBook = new();
+    private readonly ComboBox _footerProgress = new();
+    private readonly TextBox _footerMarginLeft = new();
+    private readonly TextBox _footerMarginTop = new();
+    private readonly TextBox _footerMarginRight = new();
+    private readonly TextBox _footerMarginBottom = new();
+    private readonly TextBlock _hotkeyStatus = new();
+    private readonly TextBlock _connectionStatus = new();
+    private readonly TextBox _address = new();
+    private readonly Dictionary<string, HotkeyBox> _hotkeyBoxes = new();
+
+    private bool _suppress;
+
+    public SettingsView(AppHost host, ManagePalette palette)
+    {
+        _host = host;
+        _palette = palette;
+        Text = palette.Text;
+        Dim = palette.DimText;
+        _strong = palette.StrongText;
+        _warning = palette.Warning;
+        _surface = palette.Surface;
+        _border = palette.Border;
+
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        // 搭页面时复选框会按当前值初始化并触发 Checked/Unchecked，
+        // 那时后面的页面还没建好，Reload 会去拿不存在的控件——先压住，全部搭完再统一 Reload。
+        _suppress = true;
+        _pages["常规"] = Wrap(BuildGeneralPage());
+        _pages["外观"] = Wrap(BuildAppearancePage());
+        _pages["快捷键"] = Wrap(BuildHotkeyPage());
+        _pages["服务端"] = Wrap(BuildServerPage());
+        _suppress = false;
+
+        var strip = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var title in _pages.Keys)
+        {
+            strip.Children.Add(TabButton(title));
+        }
+
+        SetRow(strip, 0);
+        Children.Add(strip);
+
+        var separator = new Border
+        {
+            Height = 1,
+            Background = Dim,
+            Opacity = 0.4,
+            Margin = new Thickness(0, 6, 0, 10),
+        };
+        SetRow(separator, 1);
+        Children.Add(separator);
+
+        SetRow(_contentHost, 2);
+        Children.Add(_contentHost);
+
+        Select("常规");
+        Reload();
+    }
+
+    /// <summary>把配置里的当前值重新灌进控件。</summary>
+    public void Reload()
+    {
+        // 必须 try/finally：这里一旦抛异常，_suppress 会永远停在 true，
+        // 之后在设置里做的任何修改都会被无声忽略。
+        _suppress = true;
+        try
+        {
+            ReloadCore();
+        }
+        finally
+        {
+            _suppress = false;
+        }
+    }
+
+    private void ReloadCore()
+    {
+        var profile = _host.Profile;
+
+        _profiles.ItemsSource = _host.Config.Profiles.Select(p => p.Name).ToList();
+        _profiles.SelectedItem = profile.Name;
+
+        _themeCombo.SelectedIndex = _host.Behavior.ManageTheme switch
+        {
+            ManageThemeMode.Light => 1,
+            ManageThemeMode.Dark => 2,
+            _ => 0,
+        };
+
+        _backgroundBox.Text = profile.Background;
+        _foregroundBox.Text = profile.Foreground;
+        PaintSwatch(_backgroundSwatch, profile.Background);
+        PaintSwatch(_foregroundSwatch, profile.Foreground);
+        _fontFamily.SelectedItem = profile.FontFamily;
+        _fontSizeBox.Text = profile.FontSize.ToString(CultureInfo.InvariantCulture);
+        _headingFontSizeBox.Text = profile.HeadingFontSize.ToString(CultureInfo.InvariantCulture);
+        _headingAlign.SelectedIndex = profile.HeadingAlignment == HeadingAlignmentMode.Center ? 1 : 0;
+        _lineSpacingBox.Text = profile.LineSpacing.ToString(CultureInfo.InvariantCulture);
+        _letterSpacingBox.Text = profile.LetterSpacing.ToString(CultureInfo.InvariantCulture);
+        _paragraphSpacingBox.Text = profile.ParagraphSpacing.ToString(CultureInfo.InvariantCulture);
+        _marginLeft.Text = profile.Margins.Left.ToString(CultureInfo.InvariantCulture);
+        _marginTop.Text = profile.Margins.Top.ToString(CultureInfo.InvariantCulture);
+        _marginRight.Text = profile.Margins.Right.ToString(CultureInfo.InvariantCulture);
+        _marginBottom.Text = profile.Margins.Bottom.ToString(CultureInfo.InvariantCulture);
+        _footerMarginLeft.Text = profile.FooterMargins.Left.ToString(CultureInfo.InvariantCulture);
+        _footerMarginTop.Text = profile.FooterMargins.Top.ToString(CultureInfo.InvariantCulture);
+        _footerMarginRight.Text = profile.FooterMargins.Right.ToString(CultureInfo.InvariantCulture);
+        _footerMarginBottom.Text = profile.FooterMargins.Bottom.ToString(CultureInfo.InvariantCulture);
+        _footerChapter.IsChecked = profile.Footer.ShowChapterProgress;
+        _footerBook.IsChecked = profile.Footer.ShowBookProgress;
+        _footerProgress.SelectedIndex = profile.Footer.ChapterProgressAsPercent ? 0 : 1;
+
+        _address.Text = _host.Behavior.ServerAddress;
+        if (_host.LastSaveFailed)
+        {
+            _connectionStatus.Text = $"配置写入失败：{_host.LastSaveError}";
+        }
+        else if (string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress))
+        {
+            _connectionStatus.Text = "尚未配置服务端地址。";
+        }
+
+        _hotkeyBoxes["总开关"].Gesture = _host.Behavior.MasterSwitchHotkey;
+        _hotkeyBoxes["上一页"].Gesture = _host.Behavior.PreviousPageHotkey;
+        _hotkeyBoxes["下一页"].Gesture = _host.Behavior.NextPageHotkey;
+        _hotkeyBoxes["上一章"].Gesture = _host.Behavior.PreviousChapterHotkey;
+        _hotkeyBoxes["下一章"].Gesture = _host.Behavior.NextChapterHotkey;
+        _hotkeyStatus.Text = _host.Hotkeys is { } hotkeys && hotkeys.Failures.Count > 0
+            ? string.Join("；", hotkeys.Failures)
+            : string.Empty;
+    }
+
+    /// <summary>启动探测失败时把 web 地址标出来，并跳到服务端那一栏。</summary>
+    public void MarkServerUnreachable(string message)
+    {
+        // 不自动跳栏：你打开管理窗多半是想看书架，不该被拽到服务端去。
+        // 也不给输入框铺底色——启动探测每次都会跑，那层颜色纯属噪音。
+        // 只把原因记在状态行里，等你自己过来看。
+        _connectionStatus.Text = message;
+    }
+
+    // ---- tab 条 ----
+
+    private Button TabButton(string title)
+    {
+        var button = new Button
+        {
+            Content = title,
+            Margin = new Thickness(0, 0, 4, 0),
+            Padding = new Thickness(16, 6, 16, 6),
+            BorderThickness = new Thickness(0),
+        };
+
+        button.Click += (_, _) => Select(title);
+        _tabButtons[title] = button;
+        return button;
+    }
+
+    private void Select(string title)
+    {
+        if (!_pages.TryGetValue(title, out var page))
+        {
+            return;
+        }
+
+        _contentHost.Children.Clear();
+        _contentHost.Children.Add(page);
+
+        foreach (var (name, button) in _tabButtons)
+        {
+            var selected = name == title;
+            button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+            button.Opacity = selected ? 1.0 : 0.72;
+            button.Background = selected ? _palette.CurrentChapter : Brushes.Transparent;
+        }
+    }
+
+    private static ScrollViewer Wrap(StackPanel page) => new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Content = page,
+    };
+
+    private static StackPanel Page() => new() { Margin = new Thickness(2) };
+
+    // ---- 常规 ----
+
+    private StackPanel BuildGeneralPage()
+    {
+        var page = Page();
+
+        var ui = Group("界面");
+        _themeCombo.Width = 160;
+        _themeCombo.ItemsSource = new[] { "跟随系统", "浅色", "深色" };
+        _themeCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppress || _themeCombo.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            _host.SetManageTheme(_themeCombo.SelectedIndex switch
+            {
+                1 => ManageThemeMode.Light,
+                2 => ManageThemeMode.Dark,
+                _ => ManageThemeMode.FollowSystem,
+            });
+        };
+        ui.Children.Add(Wrap("管理窗配色", _themeCombo));
+        ui.Children.Add(Hint("阅读窗配色见「外观」页。"));
+        page.Children.Add(Card(ui));
+
+        var reading = Group("阅读");
+        reading.Children.Add(CheckRow("滚轮翻页", _wheelTurns,
+            () => _host.Behavior.WheelTurnsPages,
+            value => _host.UpdateBehavior(_host.Behavior with { WheelTurnsPages = value })));
+
+        page.Children.Add(Card(reading));
+
+        var misc = Group("其他");
+        var row = Row("操作引导");
+        row.Children.Add(Small("重新查看", () =>
+        {
+            _host.CloseManage();
+            _host.ReplayOnboarding();
+            _host.Summon(alsoReading: true);
+        }));
+        row.Children.Add(Small("退出程序", () => _host.RequestExit()));
+        misc.Children.Add(row);
+        misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
+        page.Children.Add(Card(misc));
+
+        return page;
+    }
+
+    // ---- 外观 ----
+
+    private StackPanel BuildAppearancePage()
+    {
+        var page = Page();
+
+        var profiles = Group("配色方案");
+        _profiles.Width = 180;
+        _profiles.SelectionChanged += (_, _) =>
+        {
+            if (_suppress || _profiles.SelectedItem is not string name || name == _host.Profile.Name)
+            {
+                return;
+            }
+
+            _host.SelectProfile(name);
+            Reload();
+        };
+
+        var profileRow = Row("当前方案");
+        profileRow.Children.Add(_profiles);
+
+        profileRow.Children.Add(Small("重命名", () =>
+        {
+            var name = PromptWindow.Ask(Window.GetWindow(this)!, "重命名配置", _host.Profile.Name);
+            if (name is null || name == _host.Profile.Name)
+            {
+                return;
+            }
+
+            // 撞名就顺延一个，不覆盖别人的方案。
+            MutateProfile(p => p with { Name = UniqueName(name) }, rename: true);
+        }));
+        profileRow.Children.Add(Small("新建", () =>
+        {
+            var name = PromptWindow.Ask(Window.GetWindow(this)!, "新建配置", UniqueName("新配置"));
+            if (name is null)
+            {
+                return;
+            }
+
+            // 新建是添一条，旧的留着。
+            MutateProfile(p => p with { Name = UniqueName(name) }, rename: false);
+        }));
+        profileRow.Children.Add(Small("复制", () => MutateProfile(p => p with { Name = UniqueName(p.Name + " 副本") }, false)));
+        profileRow.Children.Add(Small("删除", () =>
+        {
+            _host.RemoveProfile(_host.Profile.Name);
+            Reload();
+        }));
+        profiles.Children.Add(profileRow);
+        // 阅读窗作为"窗口"怎么表现：会不会自己消失、会不会被别的窗口盖住。
+        // 这两条是一类问题，放同一张卡片、放在最上面——调外观时要一边改一边看。
+        var preview = Group("阅读窗行为");
+
+        // 两条用同一副骨架：左边标签列、右边控件、各自带说明。
+        // 原来一个是按钮（标签写在按钮里）、一个是复选框（标签在左列），
+        // 左边对齐右边不齐，控件类型还不同，挨在一起就显乱。
+        // 也不用在这里 Reload：CheckRow 自己负责初始化勾选状态。
+        preview.Children.Add(CheckRow("窗口置顶", _alwaysOnTop,
+            () => _host.Behavior.AlwaysOnTop,
+            value => _host.SetAlwaysOnTop(value)));
+        preview.Children.Add(Hint("阅读窗压在其他窗口上面。关闭后会被别的窗口盖住（唤起时也不再强制置顶）。"));
+
+        preview.Children.Add(new Border { Height = 8 });
+
+        preview.Children.Add(CheckRow("常显阅读页", _keepVisible,
+            () => _host.Behavior.KeepReadingVisible,
+            value => _host.SetKeepReadingVisible(value)));
+        preview.Children.Add(Hint("不随鼠标移开而隐藏，便于边改外观配置，边查看结果。"));
+        page.Children.Add(Card(preview));
+
+        page.Children.Add(Card(profiles));
+
+        var colors = Group("颜色");
+        colors.Children.Add(ColorRow("背景色", _backgroundSwatch, _backgroundBox,
+            hex => MutateProfile(p => p with { Background = hex }, false)));
+        colors.Children.Add(ColorRow("文字颜色", _foregroundSwatch, _foregroundBox,
+            hex => MutateProfile(p => p with { Foreground = hex }, false)));
+        page.Children.Add(Card(colors));
+
+        var typography = Group("排版");
+
+        // 段首缩进属于排版，放在这张卡片最上面——它管的是"每段怎么起头"，
+        // 比字体字号更靠前。
+        typography.Children.Add(CheckRow("去掉段首全角空格", _stripIndent,
+            () => _host.Behavior.StripParagraphIndent,
+            value =>
+            {
+                _host.UpdateBehavior(_host.Behavior with { StripParagraphIndent = value });
+                _host.Relayout();
+            }));
+        _fontFamily.Width = 220;
+        _fontFamily.ItemsSource = new[]
+        {
+            "Microsoft YaHei UI", "微软雅黑", "宋体", "SimSun", "等线", "楷体", "Consolas", "Segoe UI",
+        };
+        _fontFamily.SelectionChanged += (_, _) =>
+        {
+            if (!_suppress && _fontFamily.SelectedItem is string name)
+            {
+                MutateProfile(p => p with { FontFamily = name }, false);
+            }
+        };
+        typography.Children.Add(Wrap("字体", _fontFamily));
+        typography.Children.Add(NumberRow("字号", _fontSizeBox, 6, 200,
+            value => MutateProfile(p => p with { FontSize = value }, false)));
+
+        typography.Children.Add(NumberRow("行距", _lineSpacingBox, 1, 3,
+            value => MutateProfile(p => p with { LineSpacing = value }, false)));
+        typography.Children.Add(NumberRow("段间距", _paragraphSpacingBox, 0, 3,
+            value => MutateProfile(p => p with { ParagraphSpacing = value }, false)));
+        typography.Children.Add(NumberRow("字距", _letterSpacingBox, -5, 20,
+            value => MutateProfile(p => p with { LetterSpacing = value }, false)));
+
+        // 标题一组放一起，正文一组放一起；两组之间留一点空。
+        typography.Children.Add(new Border { Height = 8 });
+        typography.Children.Add(NumberRow("标题字号", _headingFontSizeBox, 6, 200,
+            value => MutateProfile(p => p with { HeadingFontSize = value }, false)));
+        typography.Children.Add(CheckRow("标题加粗", _headingBold,
+            () => _host.Profile.HeadingBold,
+            value => MutateProfile(p => p with { HeadingBold = value }, false)));
+        _headingAlign.Width = 160;
+        _headingAlign.ItemsSource = new[] { "左对齐", "居中" };
+        _headingAlign.SelectionChanged += (_, _) =>
+        {
+            if (_suppress || _headingAlign.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            MutateProfile(
+                p => p with
+                {
+                    HeadingAlignment = _headingAlign.SelectedIndex == 0
+                        ? HeadingAlignmentMode.Left
+                        : HeadingAlignmentMode.Center,
+                },
+                false);
+        };
+        typography.Children.Add(Wrap("标题对齐", _headingAlign));
+
+        typography.Children.Add(new Border { Height = 8 });
+
+        typography.Children.Add(NumberRow("左边距", _marginLeft, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Left = value } }, false)));
+        typography.Children.Add(NumberRow("上边距", _marginTop, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Top = value } }, false)));
+        typography.Children.Add(NumberRow("右边距", _marginRight, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Right = value } }, false)));
+        typography.Children.Add(NumberRow("下边距", _marginBottom, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Bottom = value } }, false)));
+        typography.Children.Add(Hint("这组是正文区的四边距：上边距对窗口上沿，下边距对页脚上沿。"));
+        page.Children.Add(Card(typography));
+
+        var footer = Group("页脚");
+        footer.Children.Add(CheckRow("显示本章进度", _footerChapter,
+            () => _host.Profile.Footer.ShowChapterProgress,
+            value => MutateProfile(p => p with { Footer = p.Footer with { ShowChapterProgress = value } }, false)));
+        footer.Children.Add(CheckRow("显示全书进度", _footerBook,
+            () => _host.Profile.Footer.ShowBookProgress,
+            value => MutateProfile(p => p with { Footer = p.Footer with { ShowBookProgress = value } }, false)));
+        // 原来是个复选框"本章用百分比"，还得配一句"关掉则显示页码"才说得清。
+        // 换成下拉框：两个选项都是正向表述，不用靠否定来解释。
+        _footerProgress.Width = 160;
+        _footerProgress.ItemsSource = new[] { "百分比", "页码" };
+        _footerProgress.SelectionChanged += (_, _) =>
+        {
+            if (_suppress || _footerProgress.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            MutateProfile(
+                p => p with { Footer = p.Footer with { ChapterProgressAsPercent = _footerProgress.SelectedIndex == 0 } },
+                false);
+        };
+        footer.Children.Add(Wrap("章节进度显示", _footerProgress));
+        footer.Children.Add(NumberRow("左边距", _footerMarginLeft, 0, 120,
+            value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Left = value } }, false)));
+        footer.Children.Add(NumberRow("上边距", _footerMarginTop, 0, 120,
+            value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Top = value } }, false)));
+        footer.Children.Add(NumberRow("右边距", _footerMarginRight, 0, 120,
+            value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Right = value } }, false)));
+        footer.Children.Add(NumberRow("下边距", _footerMarginBottom, 0, 120,
+            value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Bottom = value } }, false)));
+        footer.Children.Add(Hint("页脚常显于阅读页底部。上边距是它与正文之间的距离，下边距是它与窗口下沿之间的距离；与正文的下边距会叠加。"));
+        page.Children.Add(Card(footer));
+
+        return page;
+    }
+
+    private void MutateProfile(Func<AppearanceProfile, AppearanceProfile> change, bool rename)
+    {
+        // 旧名字必须在更新之前记下来：AddOrReplaceProfile 之后 _host.Profile 已经是新的了，
+        // 拿它去比一定相等，于是永远删不到旧条目——改名会留下一份多余的。
+        var previousName = _host.Profile.Name;
+        var updated = change(_host.Profile);
+        _host.AddOrReplaceProfile(updated, makeCurrent: true);
+
+        if (rename && !string.Equals(previousName, updated.Name, StringComparison.Ordinal))
+        {
+            _host.RemoveProfile(previousName);
+        }
+
+        Reload();
+    }
+
+    private string UniqueName(string seed)
+    {
+        var name = seed;
+        var index = 2;
+        while (_host.Config.Profiles.Any(p => p.Name == name))
+        {
+            name = $"{seed} {index++}";
+        }
+
+        return name;
+    }
+
+    // ---- 快捷键 ----
+
+    private StackPanel BuildHotkeyPage()
+    {
+        var page = Page();
+        var group = Group("全局快捷键");
+
+        group.Children.Add(HotkeyRow("总开关", value => _host.Behavior with { MasterSwitchHotkey = value }));
+        group.Children.Add(HotkeyRow("上一页", value => _host.Behavior with { PreviousPageHotkey = value }));
+        group.Children.Add(HotkeyRow("下一页", value => _host.Behavior with { NextPageHotkey = value }));
+        group.Children.Add(HotkeyRow("上一章", value => _host.Behavior with { PreviousChapterHotkey = value }));
+        group.Children.Add(HotkeyRow("下一章", value => _host.Behavior with { NextChapterHotkey = value }));
+
+        group.Children.Add(Hint("点击后按下组合键，Esc 取消。仅支持组合键，录入期间全局快捷键暂停响应。"));
+        _hotkeyStatus.Foreground = _warning;
+        _hotkeyStatus.TextWrapping = TextWrapping.Wrap;
+        group.Children.Add(_hotkeyStatus);
+        page.Children.Add(Card(group));
+        return page;
+    }
+
+    private UIElement HotkeyRow(string label, Func<string, BehaviorConfig> change)
+    {
+        var box = new HotkeyBox
+        {
+            CapturingForeground = _warning,
+            CaptureStarted = () => _host.SetHotkeysSuspended(true),
+            CaptureFinished = () => _host.SetHotkeysSuspended(false),
+            GestureCaptured = text =>
+            {
+                _host.UpdateBehavior(change(text));
+                _host.Hotkeys?.Apply(_host.Behavior);
+                Reload();
+            },
+        };
+
+        _hotkeyBoxes[label] = box;
+        return Wrap(label, box);
+    }
+
+    // ---- 服务端 ----
+
+    private StackPanel BuildServerPage()
+    {
+        var page = Page();
+        var group = Group("Legado Web 服务");
+
+        _address.Width = 320;
+        _address.LostFocus += (_, _) => CommitAddress();
+        _address.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                CommitAddress();
+            }
+        };
+
+        var row = Row("Web 地址");
+        row.Children.Add(_address);
+        row.Children.Add(Small("保存", CommitAddress));
+        row.Children.Add(Small("测试连通性", async () => _connectionStatus.Text = await _host.TestConnectionAsync()));
+        group.Children.Add(row);
+
+        group.Children.Add(Hint("Legado Web 服务根地址，例如 http://192.168.1.10:1122"));
+        _connectionStatus.Foreground = Dim;
+        _connectionStatus.TextWrapping = TextWrapping.Wrap;
+        group.Children.Add(_connectionStatus);
+        page.Children.Add(Card(group));
+        return page;
+    }
+
+    private void CommitAddress()
+    {
+        if (_suppress)
+        {
+            return;
+        }
+
+        _host.ApplyServerAddress(_address.Text);
+    }
+
+    // ---- 小控件 ----
+
+    private readonly CheckBox _wheelTurns = new();
+
+    private readonly CheckBox _stripIndent = new();
+    private readonly CheckBox _alwaysOnTop = new();
+
+    /// <summary>把一组设置包成一张圆角卡片：分组更清楚，也更像现代设置页。</summary>
+    private Border Card(StackPanel body)
+    {
+        body.Margin = new Thickness(0);
+        return new Border
+        {
+            Background = _surface,
+            BorderBrush = _border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(16, 12, 16, 14),
+            Margin = new Thickness(0, 0, 0, 12),
+            Child = body,
+        };
+    }
+
+    private StackPanel Group(string title)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = title,
+            Foreground = _strong,
+            FontSize = 14,
+            // SemiBold 而不是 Bold：卡片标题只要"比正文重一点"就够区分了，
+            // Bold 在这个字号下显得笨重，也压过卡片里的输入框。
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 6),
+        });
+        return panel;
+    }
+
+    private TextBlock Hint(string text) => new()
+    {
+        Text = text,
+        Foreground = Dim,
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 4, 0, 0),
+    };
+
+    private StackPanel Row(string label)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        row.Children.Add(Label(label));
+        return row;
+    }
+
+    private TextBlock Label(string text) => new()
+    {
+        Text = text,
+        Foreground = Text,
+        Width = 130,
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private StackPanel Wrap(string label, UIElement control)
+    {
+        var row = Row(label);
+        row.Children.Add(control);
+        return row;
+    }
+
+    private Button Small(string text, Action action)
+    {
+        var button = new Button { Content = text, Margin = new Thickness(4, 0, 0, 0) };
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private UIElement ColorRow(string label, Button swatch, TextBox box, Action<string> apply)
+    {
+        var row = Row(label);
+        swatch.Width = 40;
+        swatch.Height = 20;
+
+        // 给色块描一圈。这里原来是 BorderThickness = 0：背景色一选成白色，
+        // 色块就和白卡片完全融为一体，看不出哪儿是可点的色块。
+        // 用中间调的灰（DimText）而不是主题描边色：白底和黑底上都得看得见。
+        swatch.BorderThickness = new Thickness(1);
+        swatch.BorderBrush = _palette.DimText;
+        swatch.Margin = new Thickness(0, 0, 6, 0);
+
+        // 原来旁边有个"取色器"按钮，和色块点的是同一件事。按钮去掉后，
+        // "点它能取色"这个信息改由提示承担。
+        swatch.ToolTip = "点击进入取色器";
+        swatch.Cursor = Cursors.Hand;
+        row.Children.Add(swatch);
+
+        box.Width = 120;
+
+        void Commit()
+        {
+            if (!_suppress)
+            {
+                apply(box.Text.Trim());
+            }
+        }
+
+        box.LostFocus += (_, _) => Commit();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                Commit();
+            }
+        };
+
+        void Pick()
+        {
+            _host.BeginColorPick(color =>
+            {
+                var hex = ScreenColor.ToHex(color);
+                box.Text = hex;
+                PaintSwatch(swatch, hex);
+                apply(hex);
+            });
+        }
+
+        row.Children.Add(box);
+        swatch.Click += (_, _) => Pick();
+
+        return row;
+    }
+
+    private UIElement NumberRow(string label, TextBox box, double min, double max, Action<double> apply)
+    {
+        box.Width = 80;
+
+        void Commit()
+        {
+            if (_suppress)
+            {
+                return;
+            }
+
+            if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            {
+                Reload();
+                return;
+            }
+
+            var clamped = Math.Clamp(value, min, max);
+            box.Text = clamped.ToString(CultureInfo.InvariantCulture);
+            apply(clamped);
+        }
+
+        box.LostFocus += (_, _) => Commit();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                Commit();
+            }
+        };
+
+        var row = Row(label);
+        row.Children.Add(box);
+        row.Children.Add(new TextBlock
+        {
+            Text = $"（{min}–{max}）",
+            Foreground = Dim,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0),
+        });
+        return row;
+    }
+
+    private UIElement CheckRow(string label, CheckBox check, Func<bool> read, Action<bool> apply)
+    {
+        check.IsChecked = read();
+        check.VerticalContentAlignment = VerticalAlignment.Center;
+        check.Checked += (_, _) =>
+        {
+            if (!_suppress)
+            {
+                apply(true);
+            }
+        };
+        check.Unchecked += (_, _) =>
+        {
+            if (!_suppress)
+            {
+                apply(false);
+            }
+        };
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        row.Children.Add(Label(label));
+        row.Children.Add(check);
+        return row;
+    }
+
+    private static void PaintSwatch(Button swatch, string hex) =>
+        swatch.Background = new SolidColorBrush(ScreenColor.FromHex(hex, Colors.Black));
+}

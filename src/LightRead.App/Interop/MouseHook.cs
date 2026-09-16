@@ -1,0 +1,115 @@
+using System.Runtime.InteropServices;
+
+namespace LightRead.App.Interop;
+
+/// <summary>
+/// 全局低级鼠标钩子。它同时承担两件事：按屏幕矩形判断鼠标进没进阅读窗，
+/// 以及在唤起区内识别双击、并把那次双击吞掉不让它漏给下面的程序。
+///
+/// 代价说明：吞掉只能吞"第二次按下"——第一次按下早已送达下层窗口。
+/// 但下层触发双击语义（选中一个词、打开一个文件夹）靠的正是第二次按下，所以效果上是干净的。
+/// 回调在装钩子的线程（UI 线程）上执行，处理器里可以直接碰控件，但必须快。
+/// </summary>
+internal sealed class MouseHook : IDisposable
+{
+    private readonly NativeMethods.LowLevelMouseProc _callback;
+    private IntPtr _handle;
+
+    public MouseHook()
+    {
+        _callback = OnMouse;
+    }
+
+    /// <summary>鼠标移动。参数是物理像素的屏幕坐标。</summary>
+    public Action<int, int>? Moved { get; set; }
+
+    /// <summary>左键按下。返回 true 表示吞掉这次按下。</summary>
+    public Func<int, int, bool>? LeftButtonDown { get; set; }
+
+    /// <summary>左键抬起。返回 true 表示吞掉这次抬起。</summary>
+    public Func<int, int, bool>? LeftButtonUp { get; set; }
+
+    /// <summary>右键按下。取色时用它取消；返回 true 表示吞掉这次点击。</summary>
+    public Func<int, int, bool>? RightButtonDown { get; set; }
+
+    public bool IsInstalled => _handle != IntPtr.Zero;
+
+    public void Install()
+    {
+        if (_handle != IntPtr.Zero)
+        {
+            return;
+        }
+
+        _handle = NativeMethods.SetWindowsHookEx(
+            NativeMethods.WhMouseLl,
+            _callback,
+            NativeMethods.GetModuleHandle(null),
+            0);
+    }
+
+    public void Dispose()
+    {
+        if (_handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        NativeMethods.UnhookWindowsHookEx(_handle);
+        _handle = IntPtr.Zero;
+    }
+
+    private IntPtr OnMouse(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode < 0)
+        {
+            return NativeMethods.CallNextHookEx(_handle, nCode, wParam, lParam);
+        }
+
+        var data = Marshal.PtrToStructure<LowLevelMouseData>(lParam);
+        var message = (int)wParam;
+
+        switch (message)
+        {
+            case NativeMethods.WmMouseMove:
+                Moved?.Invoke(data.Point.X, data.Point.Y);
+                break;
+
+            case NativeMethods.WmLButtonDown:
+                if (LeftButtonDown?.Invoke(data.Point.X, data.Point.Y) == true)
+                {
+                    return 1;
+                }
+
+                break;
+
+            case NativeMethods.WmLButtonUp:
+                if (LeftButtonUp?.Invoke(data.Point.X, data.Point.Y) == true)
+                {
+                    return 1;
+                }
+
+                break;
+
+            case NativeMethods.WmRButtonDown:
+                if (RightButtonDown?.Invoke(data.Point.X, data.Point.Y) == true)
+                {
+                    return 1;
+                }
+
+                break;
+        }
+
+        return NativeMethods.CallNextHookEx(_handle, nCode, wParam, lParam);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LowLevelMouseData
+    {
+        public Point32 Point;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+}

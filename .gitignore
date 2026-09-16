@@ -1,0 +1,26 @@
+# 构建产物
+bin/
+obj/
+publish*/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# 运行时产物：config.json 与 exe 同目录，里面有服务端地址和阅读进度
+config.json
+config.json.bak
+crash.log
+diag.txt
+*.log
+
+# 草稿区（工单、临时调查）
+.scratch/
+
+# 系统
+Thumbs.db
+desktop.ini
+release/

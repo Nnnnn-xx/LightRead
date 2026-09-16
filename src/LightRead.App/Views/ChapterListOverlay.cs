@@ -1,0 +1,277 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Markup;
+using System.Windows.Media;
+using LightRead.App.Interop;
+using LightRead.App.Services;
+using LightRead.Core.Config;
+
+namespace LightRead.App.Views;
+
+/// <summary>目录里的一行。放在顶层是因为它要参与数据绑定，绑定要求属性公开可见。</summary>
+internal sealed record ChapterRow(int Index, string Title, bool IsCurrent);
+
+/// <summary>
+/// 目录层：覆盖整个阅读窗的章节列表，从右键菜单进入。
+///
+/// 它长在阅读窗里而不是管理窗里，所以配色走<b>外观配置</b>（跟正文一致，才不破坏伪装），
+/// 不是管理窗那套调色板。
+///
+/// 列表用 ListBox + ItemsSource 走虚拟化：一本书可能有一千多章，逐行建控件会卡。
+/// 行模板里的颜色是注入进去的一次性字面量，换配色时整块重建模板——不这么做的话，
+/// 画刷一旦进了模板就会被 WPF 冻住（和隐式样式那次是同一个坑）。
+/// </summary>
+internal sealed class ChapterListOverlay : Grid
+{
+    private const string TemplateSource = """
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <Border x:Name="Row" Background="Transparent" Padding="6,4">
+            <TextBlock Text="{Binding Title}"
+                       Foreground="__FG__"
+                       TextWrapping="NoWrap"
+                       TextTrimming="CharacterEllipsis" />
+          </Border>
+          <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="__CURRENT__" />
+            </DataTrigger>
+          </DataTemplate.Triggers>
+        </DataTemplate>
+        """;
+
+    private readonly AppHost _host;
+    private readonly Action _onClose;
+    private readonly TextBox _search = new();
+    private readonly TextBlock _status = new();
+    private readonly ListBox _list = new();
+    private readonly Button _close = new();
+    private readonly Button _locate = new();
+
+    private readonly SolidColorBrush _background = new();
+    private readonly SolidColorBrush _foreground = new();
+    private readonly SolidColorBrush _dim = new();
+    private readonly SolidColorBrush _current = new();
+    private readonly SolidColorBrush _input = new();
+    private readonly SolidColorBrush _hover = new();
+
+    private List<ChapterRow> _rows = [];
+
+    /// <summary>
+    /// 搜索框与「返回」按钮的模板。颜色用占位符注入：模板里的画刷会被 WPF 冻结、之后改不动，
+    /// 所以每次换配色都重建一份（与章节行模板同一套路子）。
+    /// </summary>
+    private const string ControlsSource = """
+        <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <ControlTemplate x:Key="SearchBox" TargetType="TextBox">
+            <Border x:Name="Bd" CornerRadius="6"
+                    Background="__INPUT__" BorderBrush="__DIM__" BorderThickness="1">
+              <ScrollViewer x:Name="PART_ContentHost"
+                            Margin="{TemplateBinding Padding}"
+                            VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="__FG__" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+
+          <ControlTemplate x:Key="FlatButton" TargetType="Button">
+            <Border x:Name="Bd" CornerRadius="6"
+                    Background="__INPUT__" BorderBrush="__DIM__" BorderThickness="1">
+              <ContentPresenter Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="__HOVER__" />
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="__CURRENT__" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </ResourceDictionary>
+        """;
+
+    public ChapterListOverlay(AppHost host, Action onClose)
+    {
+        _host = host;
+        _onClose = onClose;
+
+        Background = _background;
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var header = new Grid { Margin = new Thickness(6, 6, 6, 4) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _search.Padding = new Thickness(5, 3, 5, 3);
+        _search.BorderThickness = new Thickness(1);
+        _search.TextChanged += (_, _) => ApplyFilter();
+        SetColumn(_search, 0);
+        header.Children.Add(_search);
+
+        _close.Content = "返回";
+        _close.Padding = new Thickness(10, 3, 10, 3);
+        _close.Margin = new Thickness(6, 0, 0, 0);
+        _close.BorderThickness = new Thickness(1);
+        _close.Click += (_, _) => _onClose();
+        SetColumn(_close, 1);
+        header.Children.Add(_close);
+
+        SetRow(header, 0);
+        Children.Add(header);
+
+        _status.FontSize = 11;
+        _status.Margin = new Thickness(8, 0, 8, 4);
+        SetRow(_status, 1);
+        Children.Add(_status);
+
+        _list.BorderThickness = new Thickness(0);
+        _list.Background = Brushes.Transparent;
+        _list.SelectionChanged += OnSelectionChanged;
+        SetRow(_list, 2);
+        Children.Add(_list);
+
+        // 右下角悬浮的「回到当前章」：目录拖得很远时一点就回来。
+        // 与列表同格、加在它之后，所以浮在列表上面。
+        _locate.Content = "回到当前章";
+        _locate.Padding = new Thickness(12, 6, 12, 6);
+        _locate.Margin = new Thickness(0, 0, 14, 14);
+        _locate.HorizontalAlignment = HorizontalAlignment.Right;
+        _locate.VerticalAlignment = VerticalAlignment.Bottom;
+        _locate.Click += (_, _) => ScrollToCurrent();
+        SetRow(_locate, 2);
+        Children.Add(_locate);
+    }
+
+    /// <summary>按当前外观配置上色。换配色时行模板也一并重建。</summary>
+    public void ApplyAppearance(AppearanceProfile profile)
+    {
+        var background = ScreenColor.FromHex(profile.Background, Colors.Black);
+        var foreground = ScreenColor.FromHex(profile.Foreground, Colors.Gainsboro);
+
+        _background.Color = background;
+        _foreground.Color = foreground;
+        _input.Color = Blend(background, foreground, 0.10);
+        _hover.Color = Blend(background, foreground, 0.18);
+        _dim.Color = Blend(background, foreground, 0.55);
+
+        // 当前章那一层浅阴影：取文字颜色压到很低的不透明度。
+        _current.Color = Color.FromArgb(0x2E, foreground.R, foreground.G, foreground.B);
+
+        _search.Foreground = _foreground;
+        _search.CaretBrush = _foreground;
+        _close.Foreground = _foreground;
+        ApplyControlTemplates();
+        _status.Foreground = _dim;
+        _list.Foreground = _foreground;
+
+        _list.ItemTemplate = BuildTemplate();
+    }
+
+    /// <summary>按当前这本书重建章节列表。</summary>
+    public void Refresh()
+    {
+        var catalog = _host.Session.Catalog;
+        if (catalog is null)
+        {
+            _rows = [];
+            _list.ItemsSource = null;
+            _status.Text = "还没有打开任何书";
+            return;
+        }
+
+        var current = _host.Session.ChapterIndex;
+        _rows = catalog.Chapters
+            .Select((chapter, index) => new ChapterRow(index, chapter.Title, index == current))
+            .ToList();
+
+        _status.Text = $"共 {catalog.Count} 章 · 当前第 {current + 1} 章";
+        ApplyFilter();
+    }
+
+
+    /// <summary>把当前章那一行滚回视野里。</summary>
+    private void ScrollToCurrent()
+    {
+        var current = _rows.FirstOrDefault(row => row.IsCurrent);
+
+        // 搜索关键字把当前章滤掉了：先清掉关键字，ApplyFilter 重建列表时会自动定位。
+        if (current is null && !string.IsNullOrEmpty(_search.Text))
+        {
+            _search.Text = string.Empty;
+            return;
+        }
+
+        if (current is not null)
+        {
+            _list.ScrollIntoView(current);
+        }
+    }
+
+    private void ApplyFilter()
+    {
+        // 空格分词：输入「739 将残暴」能同时命中这两个词。
+        var terms = _search.Text
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var visible = terms.Length == 0
+            ? _rows
+            : _rows.Where(row => terms.All(term => row.Title.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+        _list.ItemsSource = visible;
+
+        var current = visible.FirstOrDefault(row => row.IsCurrent);
+        if (current is not null)
+        {
+            _list.ScrollIntoView(current);
+        }
+    }
+
+    private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_list.SelectedItem is not ChapterRow row)
+        {
+            return;
+        }
+
+        _list.SelectedItem = null;
+        _onClose();
+        _ = _host.GoToChapterAsync(row.Index);
+    }
+
+    /// <summary>把当前配色注入模板并套到搜索框与「返回」按钮上。</summary>
+    private void ApplyControlTemplates()
+    {
+        var dictionary = (ResourceDictionary)XamlReader.Parse(
+            ControlsSource
+                .Replace("__INPUT__", ScreenColor.ToHex(_input.Color))
+                .Replace("__DIM__", ScreenColor.ToHex(_dim.Color))
+                .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
+                .Replace("__HOVER__", ScreenColor.ToHex(_hover.Color))
+                .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
+
+        _search.Template = (ControlTemplate)dictionary["SearchBox"];
+        _close.Template = (ControlTemplate)dictionary["FlatButton"];
+        _locate.Template = (ControlTemplate)dictionary["FlatButton"];
+    }
+
+    private DataTemplate BuildTemplate() => (DataTemplate)XamlReader.Parse(
+        TemplateSource
+            .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
+            .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
+
+    private static Color Blend(Color background, Color foreground, double amount) => Color.FromRgb(
+        (byte)((background.R * (1 - amount)) + (foreground.R * amount)),
+        (byte)((background.G * (1 - amount)) + (foreground.G * amount)),
+        (byte)((background.B * (1 - amount)) + (foreground.B * amount)));
+}

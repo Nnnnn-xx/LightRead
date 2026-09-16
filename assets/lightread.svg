@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="LightRead">
+  <title>LightRead</title>
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="#1C1C1C"/>
+
+  <!-- 每一行都比上一行更淡：文字一路淡进背景里。 -->
+  <g fill="#F3F3F3">
+    <rect x="64" y="70"  width="128" height="18" rx="9" fill-opacity="1"/>
+    <rect x="64" y="104" width="128" height="18" rx="9" fill-opacity="0.66"/>
+    <rect x="64" y="138" width="128" height="18" rx="9" fill-opacity="0.36"/>
+    <rect x="64" y="172" width="128" height="18" rx="9" fill-opacity="0.14"/>
+  </g>
+</svg>

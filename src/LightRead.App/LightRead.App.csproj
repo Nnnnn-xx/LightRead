@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ApplicationIcon>..\..\assets\lightread.ico</ApplicationIcon>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>LightRead</AssemblyName>
+    <RootNamespace>LightRead.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ApplicationIcon 只把图标写进 Win32 资源，代码读不到；
+         这里再作为程序集资源打一份，供窗口标题栏与 Window.Icon 使用。 -->
+    <Resource Include="..\..\assets\lightread.ico" Link="Assets\lightread.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LightRead.Core\LightRead.Core.csproj" />
+  </ItemGroup>
+
+</Project>

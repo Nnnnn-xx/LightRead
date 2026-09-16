@@ -1,0 +1,363 @@
+using LightRead.Core.Legado;
+using LightRead.Core.Progress;
+using LightRead.Core.Text;
+
+namespace LightRead.Core.Reading;
+
+public sealed record OpenOutcome(bool IsSuccess, string ErrorMessage)
+{
+    public static readonly OpenOutcome Ok = new(true, string.Empty);
+
+    public static OpenOutcome Fail(string message) => new(false, message);
+}
+
+/// <summary>
+/// 阅读会话：当前书、当前章、当前阅读锚点、当前页。翻页与翻章会推进锚点，
+/// 重排之后由锚点反查页码，所以窗口怎么拖都不会读丢位置。
+/// </summary>
+public sealed class ReaderSession
+{
+    private const int ContentCacheCapacity = 5;
+
+    private readonly ILegadoClient _client;
+    private ITextMeasurer _measurer;
+    private readonly Dictionary<int, string> _contentCache = new();
+    private readonly LinkedList<int> _recentlyUsed = new();
+    private readonly object _gate = new();
+
+    private SanitizedText _sanitized = TextSanitizer.Sanitize(string.Empty);
+    private PageBox _box = new(400, 260);
+    private SanitizerOptions _sanitizerOptions = new();
+    private int _chapterRawLength;
+    private IReadOnlyList<TextPage> _lines = [];
+
+    public ReaderSession(ILegadoClient client, ITextMeasurer measurer)
+    {
+        _client = client;
+        _measurer = measurer;
+    }
+
+    public Book? CurrentBook { get; private set; }
+
+    public ChapterCatalog? Catalog { get; private set; }
+
+    public int ChapterIndex { get; private set; }
+
+    public int ChapterRawOffset { get; private set; }
+
+    public IReadOnlyList<TextPage> Pages { get; private set; } = [];
+
+    /// <summary>
+    /// 给定章节标题，返回它在章节首页占几行正文。由界面层赋值——只有它能真正
+    /// 测量文字（用最终要渲染的那个控件去量，两者必然一致）。没赋值就按 0 行。
+    /// </summary>
+    public Func<string, int>? MeasureHeadingLines { get; set; }
+
+    /// <summary>段间距（与字号同单位）。同样由界面层提供——它属于外观配置。</summary>
+    public Func<double>? ParagraphSpacingSource { get; set; }
+
+    public int PageIndex { get; private set; }
+
+    public ReadingAnchor Anchor => new(ChapterIndex, ChapterRawOffset);
+
+    public string DisplayText => _sanitized.Display;
+
+    public bool HasBook => CurrentBook is not null;
+
+    public int PageCount => Pages.Count;
+
+    public string ChapterTitle => Catalog?.At(ChapterIndex)?.Title ?? string.Empty;
+
+    public string BookName => CurrentBook?.Name ?? string.Empty;
+
+    public double ChapterFraction =>
+        _chapterRawLength <= 0 ? 0 : Math.Clamp((double)ChapterRawOffset / _chapterRawLength, 0, 1);
+
+    public double BookFraction =>
+        Catalog is null ? 0 : Catalog.BookProgressAt(ChapterIndex, ChapterFraction);
+
+    /// <summary>打开一本书：拿章节表，然后落到指定的阅读锚点上。</summary>
+    public async Task<OpenOutcome> OpenAsync(
+        Book book,
+        ReadingAnchor anchor,
+        PageBox box,
+        SanitizerOptions sanitizerOptions,
+        CancellationToken cancellationToken = default)
+    {
+        var chapters = await _client.GetChapterListAsync(book.BookUrl, cancellationToken);
+        if (!chapters.IsSuccess)
+        {
+            return OpenOutcome.Fail(chapters.ErrorMessage);
+        }
+
+        if (chapters.Value is null || chapters.Value.Count == 0)
+        {
+            return OpenOutcome.Fail("这本书没有章节");
+        }
+
+        CurrentBook = book;
+        Catalog = new ChapterCatalog(chapters.Value);
+        ClearCache();
+
+        return await LoadChapterAsync(anchor.ChapterIndex, anchor.ChapterPos, box, sanitizerOptions, cancellationToken);
+    }
+
+    public Task<OpenOutcome> GoToChapterAsync(
+        int chapterIndex,
+        int chapterPos,
+        CancellationToken cancellationToken = default) =>
+        LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, cancellationToken);
+
+    /// <summary>换一套字体度量之后重排。换配色不该把正在读的书关掉。</summary>
+    public void UpdateMeasurer(ITextMeasurer measurer)
+    {
+        _measurer = measurer;
+        Relayout(_box, _sanitizerOptions);
+    }
+
+    /// <summary>页面盒或清洗选项变了：重排，然后由阅读锚点反查出页码。</summary>
+    public void Relayout(PageBox box, SanitizerOptions sanitizerOptions)
+    {
+        _box = box;
+        _sanitizerOptions = sanitizerOptions;
+
+        string? raw;
+        lock (_gate)
+        {
+            raw = _contentCache.TryGetValue(ChapterIndex, out var cached) ? cached : null;
+        }
+
+        if (raw is null)
+        {
+            return;
+        }
+
+        Repaginate(raw);
+    }
+
+    public async Task<OpenOutcome> NextPageAsync(CancellationToken cancellationToken = default)
+    {
+        if (PageIndex + 1 < Pages.Count)
+        {
+            PageIndex++;
+            SyncAnchorFromPage();
+            return OpenOutcome.Ok;
+        }
+
+        return await StepChapterAsync(1, cancellationToken);
+    }
+
+    public async Task<OpenOutcome> PreviousPageAsync(CancellationToken cancellationToken = default)
+    {
+        if (PageIndex > 0)
+        {
+            PageIndex--;
+            SyncAnchorFromPage();
+            return OpenOutcome.Ok;
+        }
+
+        // 本章第一页：回到上一章的末尾。
+        return await StepChapterAsync(-1, cancellationToken);
+    }
+
+    public Task<OpenOutcome> NextChapterAsync(CancellationToken cancellationToken = default) =>
+        StepChapterAsync(1, cancellationToken);
+
+    public Task<OpenOutcome> PreviousChapterAsync(CancellationToken cancellationToken = default) =>
+        StepChapterAsync(-1, cancellationToken);
+
+    public string PageText(int pageIndex)
+    {
+        if (pageIndex < 0 || pageIndex >= Pages.Count)
+        {
+            return string.Empty;
+        }
+
+        var page = Pages[pageIndex];
+        var text = _sanitized.Display;
+        var start = Math.Clamp(page.Start, 0, text.Length);
+        var end = Math.Clamp(page.End, start, text.Length);
+        return text[start..end];
+    }
+
+    /// <summary>当前页的每一行。渲染层照这个断行画，才能和分页算出来的完全一致。</summary>
+    public IReadOnlyList<RenderedLine> LinesForPage(int pageIndex)
+    {
+        if (pageIndex < 0 || pageIndex >= Pages.Count)
+        {
+            return [];
+        }
+
+        var page = Pages[pageIndex];
+        var text = _sanitized.Display;
+        var lines = new List<RenderedLine>();
+
+        foreach (var line in _lines)
+        {
+            if (line.End <= page.Start || line.Start >= page.End)
+            {
+                continue;
+            }
+
+            var start = Math.Clamp(line.Start, page.Start, text.Length);
+            var end = Math.Clamp(line.End, start, text.Length);
+            lines.Add(new RenderedLine(
+                  text[start..end].TrimEnd('\r', '\n'),
+                  Paginator.EndOfParagraph(text, line)));
+        }
+
+        return lines;
+    }
+
+    /// <summary>把当前位置对应的正文喂进缓存，省掉一次重新请求。</summary>
+    public void RememberChapterContent(string rawContent)
+    {
+        if (CurrentBook is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _contentCache[ChapterIndex] = rawContent;
+            Touch(ChapterIndex);
+        }
+    }
+
+    private async Task<OpenOutcome> StepChapterAsync(int delta, CancellationToken cancellationToken)
+    {
+        if (Catalog is null || CurrentBook is null)
+        {
+            return OpenOutcome.Fail("还没有打开书");
+        }
+
+        var target = ChapterIndex + delta;
+        if (target < 0 || target >= Catalog.Count)
+        {
+            return OpenOutcome.Ok;
+        }
+
+        // 往回走落到上一章末尾；往前走落到下一章开头。
+        var targetPos = delta < 0 ? int.MaxValue : 0;
+        return await LoadChapterAsync(target, targetPos, _box, _sanitizerOptions, cancellationToken);
+    }
+
+    private async Task<OpenOutcome> LoadChapterAsync(
+        int chapterIndex,
+        int chapterPos,
+        PageBox box,
+        SanitizerOptions sanitizerOptions,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentBook is null || Catalog is null)
+        {
+            return OpenOutcome.Fail("还没有打开书");
+        }
+
+        if (Catalog.At(chapterIndex) is null)
+        {
+            return OpenOutcome.Ok;
+        }
+
+        var raw = await FetchContentAsync(chapterIndex, cancellationToken);
+        if (!raw.IsSuccess)
+        {
+            return OpenOutcome.Fail(raw.ErrorMessage);
+        }
+
+        _box = box;
+        _sanitizerOptions = sanitizerOptions;
+        ChapterIndex = chapterIndex;
+        ChapterRawOffset = Math.Max(0, chapterPos);
+        Repaginate(raw.Value);
+        return OpenOutcome.Ok;
+    }
+
+    private void Repaginate(string raw)
+    {
+        _sanitized = TextSanitizer.Sanitize(raw, _sanitizerOptions);
+        _chapterRawLength = raw.Length;
+
+        if (ChapterRawOffset > raw.Length)
+        {
+            ChapterRawOffset = raw.Length;
+        }
+
+        var paginator = new Paginator(_measurer);
+        // 章节第一页顶部要显示章节名，占掉若干行正文的高度。标题长到两行、
+        // 三行都正常，所以这个行数是量出来的，不是常数。
+        var headingLines = string.IsNullOrEmpty(ChapterTitle) ? 0 : (MeasureHeadingLines?.Invoke(ChapterTitle) ?? 0);
+        // 配置里是"倍行高"，分页内部按高度算，所以在这里换算一次。
+        // 只有这一处换算——渲染那边用同一个式子，两边不会各算各的。
+        var paragraphSpacing = (ParagraphSpacingSource?.Invoke() ?? 0) * _measurer.LineHeight;
+        Pages = paginator.Paginate(_sanitized.Display, _box, headingLines, paragraphSpacing);
+        _lines = paginator.BreakIntoLines(_sanitized.Display, _box.Width);
+
+        var displayOffset = _sanitized.ToDisplay(ChapterRawOffset);
+        PageIndex = Paginator.PageIndexForOffset(Pages, displayOffset);
+        SyncAnchorFromPage();
+    }
+
+    private void SyncAnchorFromPage()
+    {
+        if (Pages.Count == 0)
+        {
+            ChapterRawOffset = 0;
+            return;
+        }
+
+        var index = Math.Clamp(PageIndex, 0, Pages.Count - 1);
+        PageIndex = index;
+        ChapterRawOffset = _sanitized.ToRaw(Pages[index].Start);
+    }
+
+    private async Task<(bool IsSuccess, string Value, string ErrorMessage)> FetchContentAsync(
+        int chapterIndex,
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_contentCache.TryGetValue(chapterIndex, out var cached))
+            {
+                Touch(chapterIndex);
+                return (true, cached, string.Empty);
+            }
+        }
+
+        var result = await _client.GetBookContentAsync(CurrentBook!.BookUrl, chapterIndex, cancellationToken);
+        if (!result.IsSuccess)
+        {
+            return (false, string.Empty, result.ErrorMessage);
+        }
+
+        var content = result.Value ?? string.Empty;
+        lock (_gate)
+        {
+            _contentCache[chapterIndex] = content;
+            Touch(chapterIndex);
+            while (_recentlyUsed.Count > ContentCacheCapacity)
+            {
+                var oldest = _recentlyUsed.First!.Value;
+                _recentlyUsed.RemoveFirst();
+                _contentCache.Remove(oldest);
+            }
+        }
+
+        return (true, content, string.Empty);
+    }
+
+    private void Touch(int chapterIndex)
+    {
+        _recentlyUsed.Remove(chapterIndex);
+        _recentlyUsed.AddLast(chapterIndex);
+    }
+
+    private void ClearCache()
+    {
+        lock (_gate)
+        {
+            _contentCache.Clear();
+            _recentlyUsed.Clear();
+        }
+    }
+}
