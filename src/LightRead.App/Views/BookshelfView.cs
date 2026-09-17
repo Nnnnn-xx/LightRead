@@ -13,10 +13,13 @@ namespace LightRead.App.Views;
 /// <summary>书架页：列出 web 书架与本地书，按书名或作者本地过滤，点一本就开始读。</summary>
 internal sealed class BookshelfView : Grid
 {
+    /// <summary>封面格子的尺寸。默认封面按比例画，所以改这里它会跟着走。</summary>
+    private const double CoverWidth = 48;
+    private const double CoverHeight = 64;
+
     // 这几个是调色板里的共享画刷实例：换主题时它们自己变色，这里不用管。
     private readonly Brush Text;
     private readonly Brush Dim;
-    private readonly Brush CoverBack;
     private readonly Brush _surface;
     private readonly Brush _border;
 
@@ -43,7 +46,6 @@ internal sealed class BookshelfView : Grid
         _host = host;
         Text = palette.Text;
         Dim = palette.DimText;
-        CoverBack = palette.CoverPlaceholder;
         _surface = palette.Surface;
         _border = palette.Border;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -235,17 +237,21 @@ internal sealed class BookshelfView : Grid
 
         var cover = new Border
         {
-            Width = 48,
-            Height = 64,
-            Background = CoverBack,
+            Width = CoverWidth,
+            Height = CoverHeight,
+            Background = DefaultCover.Cover,
             CornerRadius = new CornerRadius(6),
             Child = new TextBlock
             {
                 Text = book.Name.Length > 0 ? book.Name[..1] : "?",
-                Foreground = Text,
+                // 字色是写死的近白，不跟调色板走：默认封面的底是写死的深色，
+                // 而封面上的字跟主题走会在浅色主题下变成深字压深底。
+                Foreground = DefaultCover.TitleInk,
                 FontSize = 21,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
+                // 往右让出书脊那一条，字才居中在剩下的空地上。
+                Margin = new Thickness(CoverWidth * DefaultCover.SpineRatio, 0, 0, 0),
             },
             Tag = book,
         };

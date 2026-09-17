@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 160" width="120" height="160" role="img" aria-label="默认封面">
+  <title>LightRead 默认封面（书没有封面时用）</title>
+
+  <!--
+    没有封面的书（txt 一律没有，epub 也可能没有）在书架上用它。
+
+    形状与配色对着 lightread.svg 来的：深色底 + 近白的正文色，让本地书看起来和图标、
+    和这个程序是同一个东西。颜色写死在这里，不跟管理窗的主题走——真实的封面本来也不
+    跟着主题变，而跟主题走的那一版（浅色 #E2E2E2 / 深色 #3A3A3A）看上去仍然是「占位」。
+
+    中间是留给书名首字的地方，由界面按书写上去，所以这里只留空。
+    运行时那份是 src/LightRead.App/Views/DefaultCover.cs 用 WPF 的绘图 API 重画的，
+    两边要一起改（这里的圆角只是效果图；真正的圆角由书架上那个 Border 的 CornerRadius 裁）。
+  -->
+
+  <!-- 封面底。 -->
+  <rect width="120" height="160" rx="12" fill="#1C1C1C"/>
+
+  <!-- 书脊：左边一道更亮的窄带。有了它才一眼是「一本书」，而不是一个方块。 -->
+  <rect width="15" height="160" fill="#F3F3F3" fill-opacity="0.07"/>
+
+  <!-- 上下两道压印线，和图标那四行正文是同一族语言。 -->
+  <rect x="27" y="18" width="72" height="4" rx="2" fill="#F3F3F3" fill-opacity="0.26"/>
+  <rect x="27" y="138" width="72" height="4" rx="2" fill="#F3F3F3" fill-opacity="0.26"/>
+</svg>

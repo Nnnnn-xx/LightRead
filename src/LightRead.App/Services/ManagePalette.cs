@@ -34,7 +34,6 @@ internal sealed class ManagePalette
 
     public SolidColorBrush Warning { get; } = new();
 
-    public SolidColorBrush CoverPlaceholder { get; } = new();
 
     public SolidColorBrush CurrentChapter { get; } = new();
 
@@ -43,8 +42,7 @@ internal sealed class ManagePalette
     /// <summary>
     /// 开关的两个轨道色。单独开键、不走 Accent：Accent 是半透明叠色，铺在卡片上
     /// 只有一层淡淡的灰（浅色下 ≈ #D9D9D9），拿它当"开"根本看不出来；
-    /// 而关了的时候又不描边，底色得自己立住。值与 CoverPlaceholder 相同，
-    /// 但它名字里写的是封面占位——两者各自单独调，不要合并。
+    /// 而关了的时候又不描边，底色得自己立住——所以「关」那一档自己带一个实色。
     /// </summary>
     public SolidColorBrush SwitchOff { get; } = new();
 
@@ -115,7 +113,6 @@ internal sealed class ManagePalette
             Set(DimText, 0x6A, 0x6A, 0x6A);
             Set(StrongText, 0x00, 0x00, 0x00);
             Set(Warning, 0xB2, 0x50, 0x00);
-            Set(CoverPlaceholder, 0xE2, 0xE2, 0xE2);
             Set(ErrorSurface, 0xFD, 0xE7, 0xE7);
             Set(SwitchOff, 0xE2, 0xE2, 0xE2);
             // 浅色下用绿 300（#81C784）。不用更浅的绿 200：那个亮度（对比度 ≈ 1.35）
@@ -133,7 +130,6 @@ internal sealed class ManagePalette
             Set(DimText, 0x92, 0x92, 0x92);
             Set(StrongText, 0xFF, 0xFF, 0xFF);
             Set(Warning, 0xE0, 0x90, 0x60);
-            Set(CoverPlaceholder, 0x3A, 0x3A, 0x3A);
             Set(ErrorSurface, 0x5A, 0x28, 0x28);
             Set(SwitchOff, 0x3A, 0x3A, 0x3A);
             // 深色下同一颗绿要压深一档：浅绿铺在 #2C2C2C 上会变成一颗很亮的胶囊。
