@@ -2,6 +2,12 @@
 bin/
 obj/
 publish*/
+artifacts/
+TestResults/
+*.trx
+
+# 发版产物：release/ 里是打好的单文件 exe，以及运行时写在它旁边的 config.json
+release/
 
 # IDE
 .vs/
@@ -31,4 +37,3 @@ diag.txt
 # 系统
 Thumbs.db
 desktop.ini
-release/
