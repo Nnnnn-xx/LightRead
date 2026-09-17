@@ -310,7 +310,7 @@ internal sealed class SettingsView : Grid
 
         var rules = Group("内置规则（本地 txt）");
         rules.Children.Add(Hint("自动挑选只会从「已启用」的规则里挑。停用一条就等于把它从候选池里拿掉——某条规则老是误判时，这是最直接的补救。"));
-        rules.Children.Add(Hint("本版不提供新增规则、编辑正则或排序。"));
+        rules.Children.Add(Hint("只对本地 txt 有效：epub 的目录来自它自己的 nav/ncx，web 书的目录由服务端给，两者都不经过规则。"));
 
         foreach (var rule in TxtTocRuleSet.BuiltInRules.Where(r => r.HasPattern))
         {
