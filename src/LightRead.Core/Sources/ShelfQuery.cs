@@ -1,13 +1,5 @@
 namespace LightRead.Core.Sources;
 
-/// <summary>书架的来源过滤标签。</summary>
-public enum ShelfFilter
-{
-    All,
-    Web,
-    Local,
-}
-
 /// <summary>
 /// 书架该列出什么：先按来源标签筛，再在结果里按关键字搜。
 ///
@@ -23,18 +15,18 @@ public static class ShelfQuery
         entries.Any(e => e.Kind == BookSourceKind.Web) &&
         entries.Any(e => e.Kind == BookSourceKind.Local);
 
-    /// <summary>先按标签筛，再按关键字搜。关键字匹配书名或作者，忽略大小写；两侧空白不算。</summary>
+    /// <summary>
+    /// 先按来源筛，再按关键字搜。关键字匹配书名或作者，忽略大小写；两侧空白不算。
+    /// <paramref name="kind"/> 为 null 表示不过滤来源。
+    /// </summary>
     public static IReadOnlyList<ShelfEntry> Apply(
         IReadOnlyList<ShelfEntry> entries,
-        ShelfFilter filter,
+        BookSourceKind? kind,
         string keyword)
     {
-        var scoped = filter switch
-        {
-            ShelfFilter.Web => entries.Where(e => e.Kind == BookSourceKind.Web),
-            ShelfFilter.Local => entries.Where(e => e.Kind == BookSourceKind.Local),
-            _ => entries.AsEnumerable(),
-        };
+        var scoped = kind is { } wanted
+            ? entries.Where(e => e.Kind == wanted)
+            : entries.AsEnumerable();
 
         var trimmed = keyword.Trim();
         if (trimmed.Length == 0)

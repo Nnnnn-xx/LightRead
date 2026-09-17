@@ -1,4 +1,5 @@
 using System.Text;
+using LightRead.Core.Library;
 using LightRead.Core.Legado;
 using LightRead.Core.Sources;
 using Xunit;
@@ -545,6 +546,116 @@ public sealed class LocalBookSourceTests : IDisposable
         Assert.Equal("第 1 节", (await source.GetChapterListAsync(book.BookUrl)).Value![0].Title);
     }
 
+    [Fact]
+    public void 兜底切分长度会夹到可用区间()
+    {
+        // 0 与 int.MaxValue 都不是「一节多少字」的合法取值：前者连一行都装不下，后者等于不切。
+        // 夹到区间里，config.json 被手改坏了也切不出荒唐的东西。
+        Assert.Equal(
+            TxtChapterSplitter.MinChunkChars,
+            new LocalBookSource(LibraryRoot, null, null, fallbackChunkChars: 0).FallbackChunkChars);
+        Assert.Equal(
+            TxtChapterSplitter.MaxChunkChars,
+            new LocalBookSource(LibraryRoot, null, null, fallbackChunkChars: int.MaxValue).FallbackChunkChars);
+    }
+
+    [Fact]
+    public async Task 改了兜底切分长度之后章节数跟着变()
+    {
+        // 450 字、一个换行都没有：默认 10240 切成一节，改到 100 就该切成五节。
+        var text = string.Concat(Enumerable.Repeat("这是一段散文，没有任何标记。", 30));
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("散文.txt", text)]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        Assert.Single((await source.GetChapterListAsync(book.BookUrl)).Value!);
+
+        Assert.True(source.SetFallbackChunkChars(100));
+
+        Assert.Equal(100, source.FallbackChunkChars);
+        Assert.Equal(5, (await source.GetChapterListAsync(book.BookUrl)).Value!.Count);
+
+        // 同一个值再来一次不算变化——设置页每次失焦都会调一次。
+        Assert.False(source.SetFallbackChunkChars(100));
+    }
+
+    [Fact]
+    public async Task 章节表落盘存的是派生数据并与原文件分开()
+    {
+        var first = new LocalBookSource(LibraryRoot);
+        await first.ImportAsync([WriteInbox("长篇.txt", BuildMarkedBook(25))]);
+        var book = Assert.Single((await first.GetBookshelfAsync()).Value!);
+
+        Assert.Equal(25, (await first.GetChapterListAsync(book.BookUrl)).Value!.Count);
+
+        // 书库根目录下只有两样东西：索引，和这本书的拷贝。派生数据住在 .cache 子目录里。
+        Assert.Equal(2, Directory.GetFiles(LibraryRoot).Length);
+        Assert.NotEmpty(Directory.GetFiles(Path.Combine(LibraryRoot, ".cache"), "*.json"));
+
+        // 把拷贝换成同样长度、同样修改时间、但一个标题都认不出来的内容：
+        // 「第」「章」各换成一个同样占三字节的字，字节数因此一点没变。
+        // 目录仍然答出 25 章，就说明它是从落盘的派生数据里读出来的，而不是又解析了一遍。
+        var copy = Assert.Single(Directory.GetFiles(LibraryRoot, "*.txt"));
+        var stamp = File.GetLastWriteTimeUtc(copy);
+        var mangled = Encoding.UTF8.GetString(File.ReadAllBytes(copy)).Replace('第', '卍').Replace('章', '卍');
+        File.WriteAllBytes(copy, Encoding.UTF8.GetBytes(mangled));
+        File.SetLastWriteTimeUtc(copy, stamp);
+
+        var second = new LocalBookSource(LibraryRoot);
+
+        Assert.Equal(25, (await second.GetChapterListAsync(book.BookUrl)).Value!.Count);
+    }
+
+    [Fact]
+    public async Task 书库里的文件被换过之后目录跟着新内容走()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        // 用户把书库里那份拷贝换成了另一本书。派生数据记着源文件的长度与修改时间，
+        // 对不上账就该作废——不然书架列出来的是上一本书的目录。
+        File.WriteAllText(
+            Assert.Single(Directory.GetFiles(LibraryRoot, "*.txt")),
+            BuildMarkedBookFromFirstLine(7));
+
+        var reopened = new LocalBookSource(LibraryRoot);
+
+        Assert.Equal(7, (await reopened.GetChapterListAsync(book.BookUrl)).Value!.Count);
+    }
+
+    [Fact]
+    public async Task 索引坏了照书库里的文件重建而不是假装书库是空的()
+    {
+        var first = new LocalBookSource(LibraryRoot);
+        await first.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+
+        File.WriteAllText(Path.Combine(LibraryRoot, "library.json"), "{ 这不是 JSON");
+
+        var recovered = new LocalBookSource(LibraryRoot);
+        var shelf = await recovered.GetBookshelfAsync();
+
+        // 书还在，书名也从文件里读了回来。
+        Assert.Equal("短篇", Assert.Single(shelf.Value!).Name);
+        Assert.Contains("重建", recovered.LibraryNote);
+
+        // 重建过的索引就是好的了：再开一个实例不该又重建一次，也不该再说什么。
+        Assert.Empty(new LocalBookSource(LibraryRoot).LibraryNote);
+    }
+
+    [Fact]
+    public async Task epub的书名里有路径非法字符也照样导入()
+    {
+        // 书名是 epub 自己写的，可以是任何字符串：带斜杠、冒号、问号。它现在是文件名的一部分，
+        // 不清干净的话导入会在写文件那一步抛出去——那不是「导入失败」，是崩。
+        // 清掉的只是文件名那一份，书架上显示的书名一个字不改。
+        var source = new LocalBookSource(LibraryRoot);
+        var outcome = await source.ImportAsync(
+            [WriteInboxBytes("怪名.epub", EpubFixture.TwoChapters(title: "上/下：一本?书*"))]);
+
+        Assert.Equal(ImportStatus.Imported, Assert.Single(outcome.Results).Status);
+        Assert.Equal("上/下：一本?书*", Assert.Single((await source.GetBookshelfAsync()).Value!).Name);
+    }
     private string WriteInbox(string fileName, string content)
     {
         Directory.CreateDirectory(Inbox);

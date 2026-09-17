@@ -158,8 +158,8 @@ public class EpubTocTests
     {
         var result = EpubReader.Read(bytes);
 
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        return result.Value!;
+        Assert.True(result.IsSuccess, result.Error);
+        return result.Book!;
     }
 
     /// <summary>生成一份 nav 文档：给几对 (地址, 标题) 就列几条。</summary>

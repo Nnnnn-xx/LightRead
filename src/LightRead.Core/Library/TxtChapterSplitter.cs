@@ -18,6 +18,18 @@ public static class TxtChapterSplitter
 {
     public const int DefaultMaxChars = 10240;
 
+    /// <summary>
+    /// 可调范围的下界。一节小于 100 字就不成节了——一行正文都有几十字，
+    /// 再往下切只会切出满地碎片。
+    /// </summary>
+    public const int MinChunkChars = 100;
+
+    /// <summary>可调范围的上界。再大兜底就等于不切了：一本几十万字的书切成两三节，目录没有意义。</summary>
+    public const int MaxChunkChars = 100000;
+
+    /// <summary>把设置页或 config.json 里来的数字夹到可用区间。</summary>
+    public static int ClampChunkChars(int chars) => Math.Clamp(chars, MinChunkChars, MaxChunkChars);
+
     /// <summary>断点窗口 = 上限的最后 1/5。</summary>
     private const int WindowDivisor = 5;
 

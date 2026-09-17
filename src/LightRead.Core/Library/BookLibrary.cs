@@ -33,6 +33,12 @@ internal sealed class BookLibrary
 
     internal IReadOnlyList<LocalBook> Books => _books;
 
+    /// <summary>
+    /// 索引文件读不动（写坏了、被改坏了）。这时书单是空的，但书库里的文件还在——
+    /// 上层可以照文件重建，重建完这个标志会自己落回去。
+    /// </summary>
+    internal bool IndexCorrupt { get; private set; }
+
     internal string PathOf(LocalBook book) => Path.Combine(Root, book.FileName);
 
     internal LocalBook? Find(string key) => _books.FirstOrDefault(b => b.Key == key);
@@ -74,8 +80,48 @@ internal sealed class BookLibrary
     internal static string ContentKey(byte[] content) =>
         Convert.ToHexString(SHA256.HashData(content))[..16].ToLowerInvariant();
 
-    internal static string FileNameFor(string key, string extension) =>
-        key.Replace(':', '_') + "." + extension;
+    /// <summary>
+    /// 书库里那份拷贝的文件名：<c>书名.键.扩展名</c>。
+    ///
+    /// 书名进文件名是为了让索引真的只是一份索引——它丢了能照文件重建，而书名一点不少。
+    /// 书名若只活在那份拷贝之外，重建出来的书就叫「local_3f2a…」，等于把用户的书改了名。
+    /// 唯一性由键保证（书名相同、内容不同的两本书不会撞名），所以键必须在名字里。
+    /// </summary>
+    internal static string FileNameFor(string title, string key, string extension) =>
+        $"{SafeTitle(title)}.{KeyToken(key)}.{extension}";
+
+    /// <summary>从 <see cref="FileNameFor"/> 造出来的文件名里把书名反解回来。</summary>
+    internal static string TitleOf(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+
+        // 键里没有点，所以最后一个点之后那一段就是键；书名自己带点也不受影响。
+        var separator = stem.LastIndexOf('.');
+        return separator > 0 ? stem[..separator] : stem;
+    }
+
+    /// <summary>书籍标识里那个不能当文件名的冒号。</summary>
+    internal static string KeyToken(string key) => key.Replace(':', '_');
+
+    /// <summary>
+    /// 书名里能当文件名用的那一段。书名是用户给的（txt 更是直接拿他的文件名当书名），
+    /// 里面可能有路径非法字符，也可能长得离谱——清掉、截断，但绝不让导入因此失败。
+    /// </summary>
+    private static string SafeTitle(string title)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(title.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+
+        if (cleaned.Length > 80)
+        {
+            cleaned = cleaned[..80];
+        }
+
+        // 尾部的点与空白是文件名里不能收尾的东西（Windows 会悄悄去掉它们），
+        // 留着还会把「书名.键」的切分点弄糊。
+        cleaned = cleaned.Trim().TrimEnd('.');
+        return cleaned.Length == 0 ? "未命名" : cleaned;
+    }
 
     private void Load()
     {
@@ -95,10 +141,23 @@ internal sealed class BookLibrary
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            // 索引坏了就当书库是空的：总比启动即崩好，下一次导入会把索引重写一遍。
-            // 书库里的文件仍在，只是暂时列不出来。
-            _books.Clear();
+            // 索引坏了不在这里收拾：书库里的文件一份都没少，谁来接班由上层定
+            // （LocalBookSource 会照文件重建书单）。这里只把话说明白，绝不假装书库是空的——
+            // 那正是「书忽然全不见了」的由来，而且用户看不到任何解释。
+            IndexCorrupt = true;
         }
+    }
+
+    /// <summary>
+    /// 整份书单一次换掉，用来从书库里的文件重建索引。传进来的记录必须都已经确认对应书库里
+    /// 真实存在的文件——这里既不校验也不删文件，重建不是清理。
+    /// </summary>
+    internal void Rebuild(IReadOnlyList<LocalBook> books)
+    {
+        _books.Clear();
+        _books.AddRange(books);
+        IndexCorrupt = false;
+        Save();
     }
 
     private void Save()

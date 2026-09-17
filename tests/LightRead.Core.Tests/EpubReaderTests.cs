@@ -102,7 +102,7 @@ public class EpubReaderTests
         var result = EpubReader.Read(Encoding.UTF8.GetBytes("这根本不是 zip"));
 
         Assert.False(result.IsSuccess);
-        Assert.Contains("zip", result.ErrorMessage);
+        Assert.Contains("zip", result.Error);
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class EpubReaderTests
         var result = EpubReader.Read(bytes);
 
         Assert.False(result.IsSuccess);
-        Assert.Contains("OPF", result.ErrorMessage);
+        Assert.Contains("OPF", result.Error);
     }
 
     [Fact]
@@ -122,8 +122,8 @@ public class EpubReaderTests
         var result = EpubReader.Read(BuildEpub(extra: [("META-INF/encryption.xml", Text(DrmEncryptionXml))]));
 
         Assert.False(result.IsSuccess);
-        Assert.Contains("DRM", result.ErrorMessage);
-        Assert.Contains("a.xhtml", result.ErrorMessage);
+        Assert.Contains("DRM", result.Error);
+        Assert.Contains("a.xhtml", result.Error);
     }
 
     [Fact]
@@ -172,8 +172,8 @@ public class EpubReaderTests
     {
         var result = EpubReader.Read(bytes);
 
-        Assert.True(result.IsSuccess, result.ErrorMessage);
-        return result.Value!;
+        Assert.True(result.IsSuccess, result.Error);
+        return result.Book!;
     }
 
     private static byte[] BuildEpub(

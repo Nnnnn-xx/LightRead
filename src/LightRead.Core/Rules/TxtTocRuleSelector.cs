@@ -27,8 +27,6 @@ public static class TxtTocRuleSelector
     /// <summary>隔得不足这么多字，就疑心是把卷标题当成了章节。</summary>
     private const int VolumeGap = 100;
 
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(5);
-
     public static TxtTocRule? Select(string text, IReadOnlyList<TxtTocRule> rules)
     {
         var window = text.Length > WindowChars ? text[..WindowChars] : text;
@@ -65,7 +63,7 @@ public static class TxtTocRuleSelector
         Regex regex;
         try
         {
-            regex = new Regex(rule.Rule, RegexOptions.Multiline, MatchTimeout);
+            regex = new Regex(rule.Rule, RegexOptions.Multiline, TxtTocRule.MatchTimeout);
         }
         catch (ArgumentException)
         {

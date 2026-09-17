@@ -1,6 +1,6 @@
 using System.IO.Compression;
+using System.Text;
 using System.Xml.Linq;
-using LightRead.Core.Legado;
 using LightRead.Core.Text;
 
 namespace LightRead.Core.Library;
@@ -29,6 +29,21 @@ internal sealed record EpubTocEntry(string Title, string? Href, string? Fragment
 ///
 /// 不引第三方包：需要的东西全在共享框架里（<see cref="ZipArchive"/> 与 <see cref="XDocument"/>）。
 /// </summary>
+/// <summary>
+/// 读一个 epub 的结果：要么一本解析好的书，要么一句为什么读不了。
+///
+/// 不用 <c>LegadoResult</c>：那是 web 书源的词汇，书库这一层不该借用它——
+/// 本地书的解析跟「服务端怎么说话」没有半点关系。
+/// </summary>
+public sealed record EpubReadResult(EpubBook? Book, string Error)
+{
+    public bool IsSuccess => Book is not null;
+
+    public static EpubReadResult Ok(EpubBook book) => new(book, string.Empty);
+
+    public static EpubReadResult Fail(string error) => new(null, error);
+}
+
 public static class EpubReader
 {
     private static readonly XNamespace ContainerNs = "urn:oasis:names:tc:opendocument:xmlns:container";
@@ -40,7 +55,7 @@ public static class EpubReader
     private const string ContainerPath = "META-INF/container.xml";
     private const string EncryptionPath = "META-INF/encryption.xml";
 
-    public static LegadoResult<EpubBook> Read(byte[] bytes)
+    public static EpubReadResult Read(byte[] bytes)
     {
         ZipArchive zip;
         try
@@ -49,7 +64,7 @@ public static class EpubReader
         }
         catch (InvalidDataException)
         {
-            return LegadoResult<EpubBook>.Fail("这不是一个 epub：连 zip 都打不开");
+            return EpubReadResult.Fail("这不是一个 epub：连 zip 都打不开");
         }
 
         using (zip)
@@ -57,12 +72,38 @@ public static class EpubReader
             return ReadPackage(zip);
         }
     }
+    /// <summary>
+    /// 把一章章的正文接成一整篇，并给出每一章在这篇里占哪一段。
+    ///
+    /// epub 的每一章本来各自是一个文档，而阅读管线只认「一篇正文 + 章节偏移」。
+    /// 接起来之后，取正文、按偏移迁移位置这些事对 txt 与 epub 就是同一套代码。
+    /// </summary>
+    public static (string Text, IReadOnlyList<LocalChapter> Chapters) Flatten(EpubBook book)
+    {
+        var builder = new StringBuilder();
+        var chapters = new List<LocalChapter>(book.Chapters.Count);
 
-    private static LegadoResult<EpubBook> ReadPackage(ZipArchive zip)
+        foreach (var chapter in book.Chapters)
+        {
+            if (builder.Length > 0)
+            {
+                // 分隔符落在所有章节区间之外，所以末章的 End 仍然等于全文长度。
+                builder.Append('\n');
+            }
+
+            var start = builder.Length;
+            builder.Append(chapter.Text);
+            chapters.Add(new LocalChapter(chapters.Count, chapter.Title, start, builder.Length));
+        }
+
+        return (builder.ToString(), chapters);
+    }
+
+    private static EpubReadResult ReadPackage(ZipArchive zip)
     {
         if (FindEncryptedContent(zip) is { } encrypted)
         {
-            return LegadoResult<EpubBook>.Fail($"这个 epub 带了 DRM（加密的是 {encrypted}），读不了");
+            return EpubReadResult.Fail($"这个 epub 带了 DRM（加密的是 {encrypted}），读不了");
         }
 
         var opfPath = ReadXml(zip, ContainerPath)?
@@ -72,13 +113,13 @@ public static class EpubReader
 
         if (opfPath is null)
         {
-            return LegadoResult<EpubBook>.Fail("这个 epub 里找不到 OPF：META-INF/container.xml 没指向任何东西");
+            return EpubReadResult.Fail("这个 epub 里找不到 OPF：META-INF/container.xml 没指向任何东西");
         }
 
         var opf = ReadXml(zip, opfPath);
         if (opf is null)
         {
-            return LegadoResult<EpubBook>.Fail($"这个 epub 里的 OPF 读不出来：{opfPath}");
+            return EpubReadResult.Fail($"这个 epub 里的 OPF 读不出来：{opfPath}");
         }
 
         var basePath = DirectoryOf(opfPath);
@@ -103,10 +144,10 @@ public static class EpubReader
         var chapters = BuildChapters(zip, spine, toc);
         if (chapters.Count == 0)
         {
-            return LegadoResult<EpubBook>.Fail("这个 epub 的 spine 里没有可读的正文");
+            return EpubReadResult.Fail("这个 epub 的 spine 里没有可读的正文");
         }
 
-        return LegadoResult<EpubBook>.Ok(new EpubBook(
+        return EpubReadResult.Ok(new EpubBook(
             Title: Metadata(opf, "title"),
             Author: Metadata(opf, "creator"),
             Cover: ReadCover(zip, opf, manifest),
@@ -253,17 +294,7 @@ public static class EpubReader
     /// <summary>EPUB3 的 nav 文档：找 <c>nav[epub:type=toc]</c>（没有就用第一个 nav）里的嵌套列表。</summary>
     private static IReadOnlyList<EpubTocEntry>? ReadNav(ZipArchive zip, string? navHref)
     {
-        if (navHref is null || ReadText(zip, navHref) is not { } nav)
-        {
-            return null;
-        }
-
-        XDocument document;
-        try
-        {
-            document = XDocument.Parse(nav);
-        }
-        catch (System.Xml.XmlException)
+        if (navHref is null || ReadXml(zip, navHref) is not { } document)
         {
             return null;
         }
@@ -306,17 +337,7 @@ public static class EpubReader
     /// <summary>EPUB2 的 ncx：<c>navMap</c> 里嵌套的 <c>navPoint</c>。</summary>
     private static IReadOnlyList<EpubTocEntry>? ReadNcx(ZipArchive zip, string? ncxHref)
     {
-        if (ncxHref is null || ReadText(zip, ncxHref) is not { } ncx)
-        {
-            return null;
-        }
-
-        XDocument document;
-        try
-        {
-            document = XDocument.Parse(ncx);
-        }
-        catch (System.Xml.XmlException)
+        if (ncxHref is null || ReadXml(zip, ncxHref) is not { } document)
         {
             return null;
         }
@@ -437,19 +458,31 @@ public static class EpubReader
     private static string Metadata(XDocument opf, string name) =>
         opf.Descendants(DcNs + name).FirstOrDefault()?.Value.Trim() ?? string.Empty;
 
+    /// <summary>
+    /// 读一个 XML 条目。三条路（OPF、nav、ncx）都从这里走：先按编码探测解成字符串，再解析。
+    /// 不用 XDocument.Load(流)：那会把 XML 声明里的 encoding 当真，而那份声明常常是错的，
+    /// 探测过的字符串反而更靠得住。
+    /// </summary>
     private static XDocument? ReadXml(ZipArchive zip, string path)
     {
-        if (zip.GetEntry(path) is not { } entry)
-        {
-            return null;
-        }
-
         try
         {
-            using var stream = entry.Open();
-            return XDocument.Load(stream);
+            return ReadText(zip, path) is { } xml ? TryParse(xml) : null;
         }
-        catch (Exception ex) when (ex is System.Xml.XmlException or IOException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        {
+            // 条目坏了（zip 里那一段解不开）就当它不存在：调用方照「读不出来」处理。
+            return null;
+        }
+    }
+
+    private static XDocument? TryParse(string xml)
+    {
+        try
+        {
+            return XDocument.Parse(xml);
+        }
+        catch (System.Xml.XmlException)
         {
             return null;
         }

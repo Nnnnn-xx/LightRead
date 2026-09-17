@@ -17,8 +17,6 @@ public static class TxtTocRuleSplitter
     /// <summary>第一个标题之前那段独立正文的标题。</summary>
     public const string PrefaceTitle = "前言";
 
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(5);
-
     public static IReadOnlyList<LocalChapter> Split(string text, TxtTocRule rule)
     {
         if (!rule.HasPattern)
@@ -26,7 +24,7 @@ public static class TxtTocRuleSplitter
             return [];
         }
 
-        var regex = new Regex(rule.Rule, RegexOptions.Multiline, MatchTimeout);
+        var regex = new Regex(rule.Rule, RegexOptions.Multiline, TxtTocRule.MatchTimeout);
         var hits = new List<(string Title, int Start, int Length)>();
 
         foreach (Match match in regex.Matches(text))

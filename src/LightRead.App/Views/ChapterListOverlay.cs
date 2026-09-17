@@ -14,7 +14,7 @@ namespace LightRead.App.Views;
 internal sealed record ChapterRow(int Index, string Title, bool IsCurrent);
 
 /// <summary>目录规则弹层里的一行。</summary>
-internal sealed record RuleRow(long? Id, string Text, bool IsCurrent);
+internal sealed record RuleRow(long? Id, string Title, bool IsCurrent);
 
 /// <summary>
 /// 目录层：覆盖整个阅读窗的章节列表，从右键菜单进入。
@@ -28,30 +28,17 @@ internal sealed record RuleRow(long? Id, string Text, bool IsCurrent);
 /// </summary>
 internal sealed class ChapterListOverlay : Grid
 {
-    private const string TemplateSource = """
+    /// <summary>
+    /// 列表行的模板，章节列表与规则弹层共用。两处只有一处差别：标题长过一行时
+    /// 收成省略号（章节）还是换行（规则——规则名后面跟着示例，收起就看不到该看的部分）。
+    /// </summary>
+    private const string RowTemplateSource = """
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <Border x:Name="Row" Background="Transparent" Padding="6,4">
             <TextBlock Text="{Binding Title}"
                        Foreground="__FG__"
-                       TextWrapping="NoWrap"
-                       TextTrimming="CharacterEllipsis" />
-          </Border>
-          <DataTemplate.Triggers>
-            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
-              <Setter TargetName="Row" Property="Background" Value="__CURRENT__" />
-            </DataTrigger>
-          </DataTemplate.Triggers>
-        </DataTemplate>
-        """;
-
-    private const string RuleTemplateSource = """
-        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-          <Border x:Name="Row" Background="Transparent" Padding="6,5">
-            <TextBlock Text="{Binding Text}"
-                       Foreground="__FG__"
-                       TextWrapping="Wrap" />
+                       __OVERFLOW__ />
           </Border>
           <DataTemplate.Triggers>
             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
@@ -429,13 +416,16 @@ internal sealed class ChapterListOverlay : Grid
         }
     }
 
-    private DataTemplate BuildRuleTemplate() => (DataTemplate)XamlReader.Parse(
-        RuleTemplateSource
-            .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
-            .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
+    /// <summary>章节行：一行一章，长标题收成省略号，行高才整齐。</summary>
+    private DataTemplate BuildTemplate() => RowTemplate(
+        "TextWrapping=\"NoWrap\" TextTrimming=\"CharacterEllipsis\"");
 
-    private DataTemplate BuildTemplate() => (DataTemplate)XamlReader.Parse(
-        TemplateSource
+    /// <summary>规则行：换行而不是省略号——规则名后面跟着示例，收起就看不全了。</summary>
+    private DataTemplate BuildRuleTemplate() => RowTemplate("TextWrapping=\"Wrap\"");
+
+    private DataTemplate RowTemplate(string overflow) => (DataTemplate)XamlReader.Parse(
+        RowTemplateSource
+            .Replace("__OVERFLOW__", overflow)
             .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
             .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
 

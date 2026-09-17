@@ -7,10 +7,10 @@ using LightRead.App.Interop;
 using LightRead.App.Views;
 using LightRead.Core.Behavior;
 using LightRead.Core.Config;
+using LightRead.Core.Library;
 using LightRead.Core.Legado;
 using LightRead.Core.Progress;
 using LightRead.Core.Reading;
-using LightRead.Core.Rules;
 using LightRead.Core.Sources;
 using LightRead.Core.Text;
 
@@ -95,6 +95,11 @@ internal sealed class AppHost : IDisposable
     public string? LastError => _lastError;
 
     public string ConfigPath => _store.FilePath;
+
+    /// <summary>
+    /// 书库层面的一句话告知（目前只有「索引坏了、已经按文件重建」）。空串表示没什么要说的。
+    /// </summary>
+    public string LibraryNote => _localSource.LibraryNote;
 
     public void Start()
     {
@@ -940,7 +945,6 @@ internal sealed class AppHost : IDisposable
     {
         var book = entry.Book;
         var before = _localSource.Chapters(book.BookUrl);
-
         _localSource.SetTocRule(book.BookUrl, ruleId);
 
         // 规则指定要落盘：不落盘的话用户手挑的规则一重启就没了。
@@ -950,22 +954,73 @@ internal sealed class AppHost : IDisposable
         });
 
         var after = _localSource.Chapters(book.BookUrl);
+        return await ReopenAtMigratedAsync(
+            book,
+            before,
+            after,
+            "换了目录规则之后原来的位置找不回来了，已经从第 1 章开始");
+    }
+
+    /// <summary>
+    /// 换兜底切分长度（本地 txt 专用）。改了要落盘，并让正在读的那本立刻按新长度重切一次——
+    /// 不重切的话用户会以为设置没生效。
+    /// </summary>
+    public async Task SetFallbackChunkCharsAsync(int chars)
+    {
+        // 先把旧的章节表取出来：换长度会把所有解析结果作废，之后就取不到了。
+        var reading = _session.CurrentBook is { } current && _localSource.SupportsTocRules(current.BookUrl)
+            ? current
+            : null;
+        var before = reading is null ? null : _localSource.Chapters(reading.BookUrl);
+
+        if (!_localSource.SetFallbackChunkChars(chars))
+        {
+            return;
+        }
+
+        // 落盘的是夹取之后的实际值：设置页可能给了个越界的数。
+        UpdateBehavior(_config.Behavior with { FallbackChunkChars = _localSource.FallbackChunkChars });
+
+        if (reading is null || before is null)
+        {
+            return;
+        }
+
+        var after = _localSource.Chapters(reading.BookUrl);
+        await ReopenAtMigratedAsync(
+            reading,
+            before,
+            after,
+            "换了兜底切分长度之后原来的位置找不回来了，已经从第 1 章开始");
+    }
+
+    /// <summary>
+    /// 按新的章节表把阅读位置迁过去，并重新打开这本书。迁不动就回到第 1 章并说明，
+    /// 不假装保住了位置。返回 false 表示位置没能迁移。
+    /// </summary>
+    private async Task<bool> ReopenAtMigratedAsync(
+        Book book,
+        IReadOnlyList<LocalChapter> before,
+        IReadOnlyList<LocalChapter> after,
+        string migrationFailedMessage)
+    {
         var anchor = _config.Behavior.Positions.TryGetValue(book.BookUrl, out var saved)
             ? saved
             : _session.Anchor;
         var migrated = ReadingPositionMigration.Migrate(before, after, anchor);
 
-        await OpenBookAsync(entry, migrated ?? ReadingAnchor.Start);
+        await OpenBookAsync(new ShelfEntry(book, BookSourceKind.Local), migrated ?? ReadingAnchor.Start);
 
         if (migrated is null)
         {
-            _lastError = "换了目录规则之后原来的位置找不回来了，已经从第 1 章开始";
+            _lastError = migrationFailedMessage;
             _reading?.ShowMessage(_lastError);
             return false;
         }
 
         return true;
     }
+
     public Task NextPageAsync() => NavigateAsync(() => _session.NextPageAsync());
 
     public Task PreviousPageAsync() => NavigateAsync(() => _session.PreviousPageAsync());
@@ -1231,9 +1286,6 @@ internal sealed class AppHost : IDisposable
         _session.CurrentBook is { } book
             ? ChangeTocRuleAsync(new ShelfEntry(book, BookSourceKind.Local), ruleId)
             : Task.FromResult(false);
-
-    /// <summary>内置目录规则（出厂那一份），设置页照它列。</summary>
-    public static IReadOnlyList<TxtTocRule> BuiltInTocRules => TxtTocRuleSet.BuiltInRules;
 
     /// <summary>这条规则当前启用没有（出厂状态叠上用户改过的那些）。</summary>
     public bool IsTocRuleEnabled(long ruleId) => _localSource.IsTocRuleEnabled(ruleId);

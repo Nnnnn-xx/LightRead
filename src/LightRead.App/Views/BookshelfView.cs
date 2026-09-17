@@ -32,8 +32,10 @@ internal sealed class BookshelfView : Grid
     private readonly Button _import = new();
 
     private readonly StackPanel _tabs = new();
-    private readonly Dictionary<ShelfFilter, Button> _tabButtons = [];
-    private ShelfFilter _filter = ShelfFilter.All;
+    // 三个标签只往里加、只整条遍历，从不按键取，所以是列表不是字典。
+    private readonly List<(BookSourceKind? Kind, Button Button)> _tabButtons = [];
+    /// <summary>当前来源过滤；null 表示不过滤，与「全部」那个标签对应。</summary>
+    private BookSourceKind? _filter;
     private readonly Button _goToSettings = new();
 
     public BookshelfView(AppHost host, ManagePalette palette)
@@ -166,11 +168,14 @@ internal sealed class BookshelfView : Grid
             // 空书架那句要留——否则整页空白，看不出是"没有书"还是"没加载"。
             // 空着就把整行收起来。原来只清文字、行还在，它自己的 margin
             // 加上表头的下边距，就在搜索框和卡片之间留出一道空隙。
-            _status.Text = _books.Count > 0
-                ? (hasServer ? string.Empty : "尚未配置服务端地址，只显示本地书。")
-                : (hasServer
-                    ? "书架还是空的。点「导入」加本地书，或换个服务端地址。"
-                    : "还没有书。导入本地书，或到设置里填服务端地址。");
+            // 索引重建那句话优先于其余状态：用户刚经历「书全不见了」，这一句是他唯一能看到的解释。
+            _status.Text = _host.LibraryNote.Length > 0
+                ? _host.LibraryNote
+                : _books.Count > 0
+                    ? (hasServer ? string.Empty : "尚未配置服务端地址，只显示本地书。")
+                    : (hasServer
+                        ? "书架还是空的。点「导入」加本地书，或换个服务端地址。"
+                        : "还没有书。导入本地书，或到设置里填服务端地址。");
             _status.Visibility = string.IsNullOrEmpty(_status.Text)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -339,14 +344,14 @@ internal sealed class BookshelfView : Grid
         _tabs.Margin = new Thickness(0, 6, 0, 0);
         _tabs.Visibility = Visibility.Collapsed;
 
-        AddTab("全部", ShelfFilter.All);
-        AddTab("web", ShelfFilter.Web);
-        AddTab("本地", ShelfFilter.Local);
+        AddTab("全部", null);
+        AddTab("web", BookSourceKind.Web);
+        AddTab("本地", BookSourceKind.Local);
 
         return _tabs;
     }
 
-    private void AddTab(string text, ShelfFilter filter)
+    private void AddTab(string text, BookSourceKind? kind)
     {
         var button = new Button
         {
@@ -358,11 +363,11 @@ internal sealed class BookshelfView : Grid
 
         button.Click += (_, _) =>
         {
-            _filter = filter;
+            _filter = kind;
             RenderRows();
         };
 
-        _tabButtons[filter] = button;
+        _tabButtons.Add((kind, button));
         _tabs.Children.Add(button);
     }
 
@@ -375,14 +380,14 @@ internal sealed class BookshelfView : Grid
         var show = ShelfQuery.HasBothKinds(_books);
         if (!show)
         {
-            _filter = ShelfFilter.All;
+            _filter = null;
         }
 
         _tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
-        foreach (var (filter, button) in _tabButtons)
+        foreach (var (kind, button) in _tabButtons)
         {
-            var selected = filter == _filter;
+            var selected = kind == _filter;
             button.Background = selected ? _surface : Brushes.Transparent;
             button.BorderBrush = selected ? _border : Brushes.Transparent;
             button.Foreground = selected ? Text : Dim;

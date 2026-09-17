@@ -19,7 +19,7 @@ internal static class EpubFixture
         """;
 
     /// <summary>两章、书名与作者齐备；给了 cover 就带上封面。</summary>
-    public static byte[] TwoChapters(byte[]? cover = null)
+    public static byte[] TwoChapters(byte[]? cover = null, string title = "夜的命名术")
     {
         var items = new StringBuilder()
             .Append("""<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>""")
@@ -34,7 +34,7 @@ internal static class EpubFixture
             <?xml version="1.0" encoding="utf-8"?>
             <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
               <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                <dc:title>夜的命名术</dc:title>
+                <dc:title>{title}</dc:title>
                 <dc:creator>会说话的肘子</dc:creator>
               </metadata>
               <manifest>{items}</manifest>

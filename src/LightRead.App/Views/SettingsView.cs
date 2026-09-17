@@ -6,6 +6,8 @@ using System.Windows.Media;
 using LightRead.App.Interop;
 using LightRead.App.Services;
 using LightRead.Core.Config;
+using LightRead.Core.Library;
+using LightRead.Core.Rules;
 
 namespace LightRead.App.Views;
 
@@ -63,6 +65,7 @@ internal sealed class SettingsView : Grid
     private readonly TextBlock _connectionStatus = new();
     private readonly TextBox _address = new();
     private readonly Dictionary<string, HotkeyBox> _hotkeyBoxes = new();
+    private readonly TextBox _fallbackChunkBox = new();
 
     private bool _suppress;
 
@@ -167,6 +170,7 @@ internal sealed class SettingsView : Grid
         _footerChapter.IsChecked = profile.Footer.ShowChapterProgress;
         _footerBook.IsChecked = profile.Footer.ShowBookProgress;
         _footerProgress.SelectedIndex = profile.Footer.ChapterProgressAsPercent ? 0 : 1;
+        _fallbackChunkBox.Text = _host.Behavior.FallbackChunkChars.ToString(CultureInfo.InvariantCulture);
 
         _address.Text = _host.Behavior.ServerAddress;
         if (_host.LastSaveFailed)
@@ -281,7 +285,16 @@ internal sealed class SettingsView : Grid
         rules.Children.Add(Hint("自动挑选只会从「已启用」的规则里挑。停用一条就等于把它从候选池里拿掉——某条规则老是误判时，这是最直接的补救。"));
         rules.Children.Add(Hint("本版不提供新增规则、编辑正则或排序。"));
 
-        foreach (var rule in AppHost.BuiltInTocRules.Where(r => r.HasPattern))
+        // 兜底切分长度与规则是同一件事的两半：规则全都匹配不上时，走的就是它。
+        rules.Children.Add(Hint(
+            $"一条规则都没匹配上时，按固定长度切分——这里是每节多少字符（默认 {TxtChapterSplitter.DefaultMaxChars}）。"));
+        rules.Children.Add(NumberRow(
+            "兜底切分长度",
+            _fallbackChunkBox,
+            TxtChapterSplitter.MinChunkChars,
+            TxtChapterSplitter.MaxChunkChars,
+            value => _ = _host.SetFallbackChunkCharsAsync((int)value)));
+        foreach (var rule in TxtTocRuleSet.BuiltInRules.Where(r => r.HasPattern))
         {
             var check = new CheckBox();
             rules.Children.Add(CheckRow(
