@@ -656,6 +656,24 @@ public sealed class LocalBookSourceTests : IDisposable
         Assert.Equal(ImportStatus.Imported, Assert.Single(outcome.Results).Status);
         Assert.Equal("上/下：一本?书*", Assert.Single((await source.GetBookshelfAsync()).Value!).Name);
     }
+    [Fact]
+    public async Task 索引读不动又写不回去时照样把书交出来而不是启动就崩()
+    {
+        var first = new LocalBookSource(LibraryRoot);
+        await first.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+
+        // 把索引文件独占着：这一次既读不动它也写不回去它。原先的做法会在构造函数里一路抛
+        // 出去——程序根本起不来；而书库里的文件一份都没少，书完全交得出来。
+        var indexPath = Path.Combine(LibraryRoot, "library.json");
+        using (new FileStream(indexPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var recovered = new LocalBookSource(LibraryRoot);
+
+            Assert.Equal("短篇", Assert.Single((await recovered.GetBookshelfAsync()).Value!).Name);
+            Assert.Contains("重建", recovered.LibraryNote);
+            Assert.Contains("写不回去", recovered.LibraryNote);
+        }
+    }
     private string WriteInbox(string fileName, string content)
     {
         Directory.CreateDirectory(Inbox);

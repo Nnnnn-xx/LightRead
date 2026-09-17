@@ -151,13 +151,26 @@ internal sealed class BookLibrary
     /// <summary>
     /// 整份书单一次换掉，用来从书库里的文件重建索引。传进来的记录必须都已经确认对应书库里
     /// 真实存在的文件——这里既不校验也不删文件，重建不是清理。
+    ///
+    /// 返回索引有没有成功写回去。写不回去也算重建成功了一半：书已经在内存里，这一次照样
+    /// 能读，只是下次启动得再来一遍。**不能为此抛出去**——它在启动路径上，抛出去就是程序
+    /// 起不来，而「索引读不动」本来常常只是被别的程序占着。
     /// </summary>
-    internal void Rebuild(IReadOnlyList<LocalBook> books)
+    internal bool Rebuild(IReadOnlyList<LocalBook> books)
     {
         _books.Clear();
         _books.AddRange(books);
         IndexCorrupt = false;
-        Save();
+
+        try
+        {
+            Save();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private void Save()

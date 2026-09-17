@@ -602,9 +602,22 @@ public sealed class LocalBookSource : IBookSource
         var unreadable = 0;
         var root = _library.Root;
 
-        if (Directory.Exists(root))
+        // 文件名一次列完，不用惰性枚举：列不动就别重建——那会写出一份空索引，而空索引是
+        // 「有效」的，下次启动不会再来救，用户的书就真的一本也列不出来了。
+        string[] files;
+        try
         {
-            foreach (var path in Directory.EnumerateFiles(root))
+            files = Directory.Exists(root) ? Directory.GetFiles(root) : [];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LibraryNote = "书库索引坏了，而书库目录这次也读不动，暂时列不出书来";
+            return;
+        }
+
+        if (files.Length > 0)
+        {
+            foreach (var path in files)
             {
                 var extension = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
                 if (!LocalBookParser.Supports(extension))
@@ -655,11 +668,16 @@ public sealed class LocalBookSource : IBookSource
             }
         }
 
-        _library.Rebuild(rebuilt);
+        var written = _library.Rebuild(rebuilt);
 
         LibraryNote = unreadable == 0
             ? $"书库索引坏了，已按书库里的文件重建（{rebuilt.Count} 本）"
             : $"书库索引坏了，已按书库里的文件重建（{rebuilt.Count} 本，其中 {unreadable} 本读不出内容）";
+
+        if (!written)
+        {
+            LibraryNote += "；索引这次写不回去（可能被别的程序占着），下次启动还要再来一遍";
+        }
     }
 
     /// <summary>一本书解析出来的全部东西：书的元数据，加上章节表与正文本身。</summary>
