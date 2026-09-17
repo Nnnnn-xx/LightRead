@@ -15,8 +15,11 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>没识别到章节时给用户的提示。兜底切分不是错误，但得让人知道目录为什么长那样。</summary>
     public const string FallbackNote = "没识别到章节，已按固定长度切分";
 
+    private const string TxtFormat = "txt";
+    private const string EpubFormat = "epub";
+
     /// <summary>认得的两种格式。别的扩展名一律明确拒绝。</summary>
-    private static readonly string[] SupportedFormats = ["txt", "epub"];
+    private static readonly string[] SupportedFormats = [TxtFormat, EpubFormat];
 
     private readonly BookLibrary _library;
 
@@ -26,11 +29,14 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>用户改过启停的那些内置规则。没在里面就用出厂状态。</summary>
     private readonly Dictionary<long, bool> _enableOverrides = [];
 
-    /// <summary>兜底切分每节多少字符。规则一条都没匹配上时用它。</summary>
-    private readonly int _fallbackChunkChars;
-
     /// <summary>按「书 + 生效的规则」缓存解析结果：来回换规则不必重解析。</summary>
     private readonly Dictionary<(string Key, long? RuleId), TocAnalysis> _analyses = [];
+
+    /// <summary>上面几份可变缓存共用的一把锁。它护的是那几份，不只是 _analyses。</summary>
+    private readonly object _gate = new();
+
+    /// <summary>兜底切分每节多少字符。规则一条都没匹配上时用它。</summary>
+    private readonly int _fallbackChunkChars;
 
     public LocalBookSource(
         string libraryRoot,
@@ -39,6 +45,7 @@ public sealed class LocalBookSource : IBookSource
         int fallbackChunkChars = TxtChapterSplitter.DefaultMaxChars)
     {
         _library = new BookLibrary(libraryRoot);
+        _fallbackChunkChars = fallbackChunkChars;
 
         if (ruleChoices is not null)
         {
@@ -47,8 +54,6 @@ public sealed class LocalBookSource : IBookSource
                 _ruleChoices[key] = ruleId;
             }
         }
-
-        _fallbackChunkChars = fallbackChunkChars;
 
         if (ruleEnableOverrides is not null)
         {
@@ -65,6 +70,9 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>这个标识是不是书库里的书。组装根靠它判断手里这本书该走哪个书源。</summary>
     public bool Contains(string key) => _library.Find(key) is not null;
 
+    /// <summary>这本书能不能换目录规则。只有 txt 有——epub 的目录来自它自己的 nav。</summary>
+    public bool SupportsTocRules(string key) => FormatOf(key) == TxtFormat;
+
     /// <summary>这本书的格式（小写扩展名）；不在书库里就是空串。</summary>
     public string FormatOf(string key) => _library.Find(key)?.Extension ?? string.Empty;
 
@@ -75,7 +83,7 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>手动指定的规则号；null 表示交回自动挑选。</summary>
     public long? TocRuleChoice(string key)
     {
-        lock (_analyses)
+        lock (_gate)
         {
             return _ruleChoices.TryGetValue(key, out var ruleId) ? ruleId : null;
         }
@@ -86,7 +94,7 @@ public sealed class LocalBookSource : IBookSource
     {
         get
         {
-            lock (_analyses)
+            lock (_gate)
             {
                 return new Dictionary<string, long>(_ruleChoices, StringComparer.Ordinal);
             }
@@ -103,7 +111,7 @@ public sealed class LocalBookSource : IBookSource
     /// </summary>
     public void SetTocRule(string key, long? ruleId)
     {
-        lock (_analyses)
+        lock (_gate)
         {
             if (ruleId is { } id)
             {
@@ -122,7 +130,7 @@ public sealed class LocalBookSource : IBookSource
     /// </summary>
     public bool SetTocRuleEnable(long ruleId, bool enable)
     {
-        lock (_analyses)
+        lock (_gate)
         {
             if (_enableOverrides.TryGetValue(ruleId, out var current) && current == enable)
             {
@@ -148,7 +156,7 @@ public sealed class LocalBookSource : IBookSource
             return false;
         }
 
-        lock (_analyses)
+        lock (_gate)
         {
             return _enableOverrides.TryGetValue(ruleId, out var enabled) ? enabled : rule.Enable;
         }
@@ -159,7 +167,7 @@ public sealed class LocalBookSource : IBookSource
     {
         get
         {
-            lock (_analyses)
+            lock (_gate)
             {
                 return new Dictionary<long, bool>(_enableOverrides);
             }
@@ -187,7 +195,7 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>从书库里移除一本书，连同它的拷贝。</summary>
     public bool Remove(string key)
     {
-        lock (_analyses)
+        lock (_gate)
         {
             _ruleChoices.Remove(key);
             foreach (var cacheKey in _analyses.Keys.Where(k => k.Key == key).ToList())
@@ -261,7 +269,7 @@ public sealed class LocalBookSource : IBookSource
         CancellationToken cancellationToken = default)
     {
         // 本地书没有服务端可回传：进度由组装根写进本机配置，这里什么都不该做。
-        // 但也不该报失败——界面会为一条「本地书不需要回传」的错误提示打扰用户。
+        // 也不该报失败——界面会为一条「本地书不需要回传」的错误提示打扰用户。
         return Task.FromResult(LegadoResult<bool>.Ok(true));
     }
 
@@ -281,7 +289,7 @@ public sealed class LocalBookSource : IBookSource
     /// 源文件是不是已经在书库目录里了。
     ///
     /// 比的是规范化之后的完整路径，而且要求书库目录带一个分隔符收尾——
-    /// 否则 library-备份 这种名字会被误判成在书库里。
+    /// 否则 `library-备份` 这种名字会被前缀匹配误判成「在书库里」。
     /// </summary>
     private bool IsInsideLibrary(string sourcePath)
     {
@@ -331,9 +339,10 @@ public sealed class LocalBookSource : IBookSource
             return ImportResult.AlreadyPresent(sourcePath, fileName);
         }
 
-        var content = extension == "epub" ? ReadEpub(bytes, fileName) : ReadTxt(bytes, fileName);
+        var content = extension == EpubFormat ? ReadEpub(bytes, fileName) : ReadTxt(bytes, fileName);
         if (content.Error is not null)
         {
+            // 加密、损坏、结构不对：理由原样带给用户，别笼统说一句「导入失败」。
             return ImportResult.Rejected(sourcePath, content.Error);
         }
 
@@ -356,25 +365,19 @@ public sealed class LocalBookSource : IBookSource
             return ImportResult.Failed(sourcePath, $"写不进书库：{ex.Message}");
         }
 
-        lock (_analyses)
+        lock (_gate)
         {
-            _analyses[(key, null)] = new TocAnalysis(
-                content.Chapters,
-                content.RuleName,
-                content.RuleId,
-                content.Text,
-                content.Author,
-                content.Cover);
+            _analyses[(key, null)] = ToAnalysis(content);
         }
 
         return ImportResult.Imported(sourcePath, content.Title, content.Note);
     }
 
     /// <summary>txt：解码、归一行尾，再交给目录规则切。</summary>
-    private ImportContent ReadTxt(byte[] bytes, string fileName)
+    private ImportContent ReadTxt(byte[] bytes, string fileName, long? ruleId = null)
     {
         var text = LineEndings.ToLf(TextEncodingDetector.Decode(bytes));
-        var (chapters, ruleName, ruleId) = Analyze(text, ruleId: null);
+        var (chapters, ruleName, resolved) = Analyze(text, ruleId);
 
         return new ImportContent(
             Title: fileName,
@@ -383,19 +386,18 @@ public sealed class LocalBookSource : IBookSource
             Chapters: chapters,
             Text: text,
             RuleName: ruleName,
-            RuleId: ruleId,
+            RuleId: resolved,
             // 退回兜底切分时要告诉用户：目录长这样不是识别成功，是没认出来。
-            Note: ruleId is null ? FallbackNote : string.Empty,
+            Note: resolved is null ? FallbackNote : string.Empty,
             Error: null);
     }
 
-    /// <summary>epub：目录来自它自己的 spine，不经过目录规则。</summary>
+    /// <summary>epub：目录来自它自己的 spine 与 nav/ncx，不经过目录规则。</summary>
     private static ImportContent ReadEpub(byte[] bytes, string fileName)
     {
         var parsed = EpubReader.Read(bytes);
         if (!parsed.IsSuccess)
         {
-            // 加密、损坏、结构不对：理由原样带给用户，别笼统说一句「导入失败」。
             return ImportContent.Rejected(parsed.ErrorMessage);
         }
 
@@ -479,7 +481,7 @@ public sealed class LocalBookSource : IBookSource
 
     private IReadOnlyDictionary<long, bool> LockedOverrides()
     {
-        lock (_analyses)
+        lock (_gate)
         {
             return new Dictionary<long, bool>(_enableOverrides);
         }
@@ -488,7 +490,7 @@ public sealed class LocalBookSource : IBookSource
     private TocAnalysis AnalysisOf(LocalBook book)
     {
         long? choice;
-        lock (_analyses)
+        lock (_gate)
         {
             choice = _ruleChoices.TryGetValue(book.Key, out var forced) ? forced : null;
             if (_analyses.TryGetValue((book.Key, choice), out var cached))
@@ -497,26 +499,12 @@ public sealed class LocalBookSource : IBookSource
             }
         }
 
-        var (text, epubChapters, author, cover) = LoadContent(book);
+        // 与导入走同一条解析路径：解码、解析、切分各只出现一次。
+        var bytes = File.ReadAllBytes(_library.PathOf(book));
+        var content = book.Extension == EpubFormat ? ReadEpub(bytes, book.Title) : ReadTxt(bytes, book.Title, choice);
 
-        IReadOnlyList<LocalChapter> chapters;
-        string ruleName;
-        long? ruleId;
-
-        if (epubChapters is not null)
-        {
-            // epub 的目录来自它自己的 spine，没有「挑哪条规则」这回事。
-            chapters = epubChapters;
-            ruleName = string.Empty;
-            ruleId = null;
-        }
-        else
-        {
-            (chapters, ruleName, ruleId) = Analyze(text, choice);
-        }
-
-        var analysis = new TocAnalysis(chapters, ruleName, ruleId, text, author, cover);
-        lock (_analyses)
+        var analysis = ToAnalysis(content);
+        lock (_gate)
         {
             _analyses[(book.Key, choice)] = analysis;
         }
@@ -524,26 +512,17 @@ public sealed class LocalBookSource : IBookSource
         return analysis;
     }
 
-    private (string Text, IReadOnlyList<LocalChapter>? Chapters, string Author, byte[]? Cover) LoadContent(LocalBook book)
-    {
-        var bytes = File.ReadAllBytes(_library.PathOf(book));
-
-        if (book.Extension != "epub")
-        {
-            return (LineEndings.ToLf(TextEncodingDetector.Decode(bytes)), null, string.Empty, null);
-        }
-
-        var parsed = EpubReader.Read(bytes);
-        if (!parsed.IsSuccess)
-        {
-            // 书库里的文件被换过了。给一份空正文，让这本书变成「没有章节」，
-            // 而不是让整个书架都读不出来。
-            return (string.Empty, [], string.Empty, null);
-        }
-
-        var (text, chapters) = Flatten(parsed.Value!.Chapters);
-        return (text, chapters, parsed.Value.Author, parsed.Value.Cover);
-    }
+    /// <summary>解析不出来（书库里的文件被换过了）时给一份空正文，让它变成一本「没有章节」的书。</summary>
+    private static TocAnalysis ToAnalysis(ImportContent content) =>
+        content.Error is not null
+            ? new TocAnalysis([], string.Empty, null, string.Empty, null, null)
+            : new TocAnalysis(
+                content.Chapters,
+                content.RuleName,
+                content.RuleId,
+                content.Text,
+                content.Author,
+                content.Cover);
 
     /// <summary>一本书的章节表、切出它的规则名、生效的规则号，以及正文本身。</summary>
     private readonly record struct TocAnalysis(
@@ -554,7 +533,7 @@ public sealed class LocalBookSource : IBookSource
         string? Author,
         byte[]? Cover);
 
-    /// <summary>导入时一次算出来的全部东西：书的元数据，加上切好的章节与正文。</summary>
+    /// <summary>一次解析出来的全部东西：书的元数据，加上切好的章节与正文。</summary>
     private readonly record struct ImportContent(
         string Title,
         string? Author,

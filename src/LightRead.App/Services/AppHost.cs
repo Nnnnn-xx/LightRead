@@ -1217,7 +1217,7 @@ internal sealed class AppHost : IDisposable
     /// epub 的目录来自它自己的 nav，web 书根本没有「规则」这回事。
     /// </summary>
     public bool CanChangeTocRule =>
-        _session.CurrentBook is { } book && _localSource.FormatOf(book.BookUrl) == "txt";
+        _session.CurrentBook is { } book && _localSource.SupportsTocRules(book.BookUrl);
 
     /// <summary>当前生效的目录规则名；空串表示退回了固定长度切分。</summary>
     public string CurrentTocRuleName =>
