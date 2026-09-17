@@ -597,8 +597,26 @@ internal sealed class ManageWindow : Window
         _pageAction.VerticalAlignment = VerticalAlignment.Center;
         _pageAction.Click += (_, _) => ShowPage(
             _currentPage == ManagePage.Settings ? ManagePage.Bookshelf : ManagePage.Settings);
-        Grid.SetColumn(_pageAction, 1);
-        grid.Children.Add(_pageAction);
+
+        // 退出程序放在页面按钮右边，而且两页都在。原来它只活在设置页「常规」的一张卡片里——
+        // 那等于把唯一的出口藏进一个 tab 的内容里：人在书架页想退出，得先进设置、还得正好停在常规。
+        // 也省得和标题栏那个「关闭」混淆：关闭只是收起管理窗，阅读窗还留在屏幕上。
+        var exitButton = new Button
+        {
+            Content = "退出程序",
+            Height = 28,
+            Padding = new Thickness(14, 0, 14, 0),
+            Margin = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "结束 LightRead（不只是收起这个窗口）",
+        };
+        exitButton.Click += (_, _) => _host.RequestExit();
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(_pageAction);
+        actions.Children.Add(exitButton);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
 
         return grid;
     }

@@ -290,7 +290,6 @@ internal sealed class SettingsView : Grid
             _host.ReplayOnboarding();
             _host.Summon(alsoReading: true);
         }));
-        row.Children.Add(Small("退出程序", () => _host.RequestExit()));
         misc.Children.Add(row);
         misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
         page.Children.Add(Card(misc));
