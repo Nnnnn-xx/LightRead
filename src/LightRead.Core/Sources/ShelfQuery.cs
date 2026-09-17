@@ -40,4 +40,24 @@ public static class ShelfQuery
                 e.Book.Author.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
             .ToList();
     }
+
+    /// <summary>
+    /// 一行书都没有时该说什么。空着也分三种「空」：书架本来就没书、当前标签里没书、搜了没命中。
+    /// 它们混成一句就会误导——书架本来就没书时还说「没有匹配的书」，用户会以为是自己搜错了，
+    /// 或者以为书被过滤掉了。
+    ///
+    /// 书架本来就没书那种返回空串：为什么没书，状态行已经讲过了（没填地址 / 书架是空的 /
+    /// 导入失败），这里再说一遍只是噪音。
+    /// </summary>
+    /// <param name="entries">书架上全部的书（不是筛过的那份）——这句该说什么，取决于架子上到底有没有书。</param>
+    public static string EmptyMessage(IReadOnlyList<ShelfEntry> entries, string keyword)
+    {
+        if (entries.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var trimmed = keyword.Trim();
+        return trimmed.Length == 0 ? "这一栏里还没有书" : $"没有匹配「{trimmed}」的书";
+    }
 }

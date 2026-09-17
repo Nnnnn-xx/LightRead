@@ -193,10 +193,16 @@ internal sealed class BookshelfView : Grid
         _rows.Children.Clear();
         UpdateTabs();
         var visible = ShelfQuery.Apply(_books, _filter, _search.Text);
-
         if (visible.Count == 0)
         {
-            _rows.Children.Add(new TextBlock { Text = "没有匹配的书", Foreground = Dim, Margin = new Thickness(4) });
+            // 空着也分几种「空」，该说什么由 ShelfQuery 定：书架本来就没书时它给空串
+            // （为什么没书，上面那行状态已经讲了），不再一律说「没有匹配的书」。
+            var message = ShelfQuery.EmptyMessage(_books, _search.Text);
+            if (message.Length > 0)
+            {
+                _rows.Children.Add(new TextBlock { Text = message, Foreground = Dim, Margin = new Thickness(4) });
+            }
+
             return;
         }
 

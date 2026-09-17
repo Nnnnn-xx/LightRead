@@ -87,4 +87,23 @@ public class ShelfQueryTests
     {
         Assert.Empty(ShelfQuery.Apply([FromWeb], BookSourceKind.Local, string.Empty));
     }
+    [Fact]
+    public void 书架本来就没书时不说是搜索没命中()
+    {
+        // 架子是空的，跟搜了什么无关——为什么没书，状态行会讲，这里不重复。
+        Assert.Equal(string.Empty, ShelfQuery.EmptyMessage([], string.Empty));
+        Assert.Equal(string.Empty, ShelfQuery.EmptyMessage([], "书名"));
+    }
+
+    [Fact]
+    public void 搜索没命中时把那几个字说出来()
+    {
+        Assert.Equal("没有匹配「书名」的书", ShelfQuery.EmptyMessage([FromWeb], "  书名  "));
+    }
+
+    [Fact]
+    public void 没搜索却一行都没有时说的是这一栏还没书()
+    {
+        Assert.Equal("这一栏里还没有书", ShelfQuery.EmptyMessage([FromWeb], string.Empty));
+    }
 }
