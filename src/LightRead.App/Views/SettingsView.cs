@@ -90,6 +90,7 @@ internal sealed class SettingsView : Grid
         _pages["外观"] = Wrap(BuildAppearancePage());
         _pages["快捷键"] = Wrap(BuildHotkeyPage());
         _pages["服务端"] = Wrap(BuildServerPage());
+        _pages["目录规则"] = Wrap(BuildTocRulePage());
         _suppress = false;
 
         var strip = new StackPanel { Orientation = Orientation.Horizontal };
@@ -281,19 +282,36 @@ internal sealed class SettingsView : Grid
 
         page.Children.Add(Card(reading));
 
-        var rules = Group("目录规则（本地 txt）");
+        var misc = Group("其他");
+        var row = Row("操作引导");
+        row.Children.Add(Small("重新查看", () =>
+        {
+            _host.CloseManage();
+            _host.ReplayOnboarding();
+            _host.Summon(alsoReading: true);
+        }));
+        row.Children.Add(Small("退出程序", () => _host.RequestExit()));
+        misc.Children.Add(row);
+        misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
+        page.Children.Add(Card(misc));
+
+        return page;
+    }
+
+    // ---- 目录规则 ----
+
+    /// <summary>
+    /// 本地 txt 的拆章规则。单独一页——它只对本地 txt 有意义，摆在「常规」里既容易被淹没，
+    /// 也让常规页越堆越长。
+    /// </summary>
+    private StackPanel BuildTocRulePage()
+    {
+        var page = Page();
+
+        var rules = Group("内置规则（本地 txt）");
         rules.Children.Add(Hint("自动挑选只会从「已启用」的规则里挑。停用一条就等于把它从候选池里拿掉——某条规则老是误判时，这是最直接的补救。"));
         rules.Children.Add(Hint("本版不提供新增规则、编辑正则或排序。"));
 
-        // 兜底切分长度与规则是同一件事的两半：规则全都匹配不上时，走的就是它。
-        rules.Children.Add(Hint(
-            $"一条规则都没匹配上时，按固定长度切分——这里是每节多少字符（默认 {TxtChapterSplitter.DefaultMaxChars}）。"));
-        rules.Children.Add(NumberRow(
-            "兜底切分长度",
-            _fallbackChunkBox,
-            TxtChapterSplitter.MinChunkChars,
-            TxtChapterSplitter.MaxChunkChars,
-            value => _ = _host.SetFallbackChunkCharsAsync((int)value)));
         foreach (var rule in TxtTocRuleSet.BuiltInRules.Where(r => r.HasPattern))
         {
             var check = new CheckBox();
@@ -311,18 +329,18 @@ internal sealed class SettingsView : Grid
         }
 
         page.Children.Add(Card(rules));
-        var misc = Group("其他");
-        var row = Row("操作引导");
-        row.Children.Add(Small("重新查看", () =>
-        {
-            _host.CloseManage();
-            _host.ReplayOnboarding();
-            _host.Summon(alsoReading: true);
-        }));
-        row.Children.Add(Small("退出程序", () => _host.RequestExit()));
-        misc.Children.Add(row);
-        misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
-        page.Children.Add(Card(misc));
+
+        var fallback = Group("固定长度切分");
+        fallback.Children.Add(Hint(
+            $"一条规则都没匹配上时（或手挑的那条切不出章节），按固定长度切成「第 N 节」。每节多少字符（默认 {TxtChapterSplitter.DefaultMaxChars}）："));
+        fallback.Children.Add(NumberRow(
+            "每节字符数",
+            _fallbackChunkBox,
+            TxtChapterSplitter.MinChunkChars,
+            TxtChapterSplitter.MaxChunkChars,
+            value => _ = _host.SetFallbackChunkCharsAsync((int)value)));
+
+        page.Children.Add(Card(fallback));
 
         return page;
     }
