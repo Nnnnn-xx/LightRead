@@ -9,9 +9,10 @@ namespace LightRead.Core.Sources;
 /// 本地书书源：书库加解析。全程不碰网络——「本地书不需要服务端」在这里不是靠条件判断
 /// 挡住的，而是结构上不可能发生：这个类没有任何发请求的东西可按。
 ///
-/// 留在手里的是三件事：书库、目录规则的取舍、以及两份解析缓存。搬文件进书库那段在
+/// 留在手里的是三件事：书库、规则设置的状态、以及两份解析缓存。搬文件进书库那段在
 /// <see cref="LocalBookImporter"/>，字节怎么变成正文与章节表在 <see cref="LocalBookParser"/>，
-/// 派生数据怎么落盘在 <see cref="TocCache"/>。
+/// 派生数据怎么落盘在 <see cref="TocCache"/>，而「该用哪条规则」那条取舍在
+/// <see cref="TxtTocRulePicker"/>。
 /// </summary>
 public sealed class LocalBookSource : IBookSource
 {
@@ -53,7 +54,7 @@ public sealed class LocalBookSource : IBookSource
         _library = new BookLibrary(libraryRoot);
         _cache = new TocCache(libraryRoot);
         _fallbackChunkChars = TxtChapterSplitter.ClampChunkChars(fallbackChunkChars);
-        _importer = new LocalBookImporter(_library, Analyze);
+        _importer = new LocalBookImporter(_library, SplitTxt);
 
         if (ruleChoices is not null)
         {
@@ -472,7 +473,7 @@ public sealed class LocalBookSource : IBookSource
     {
         var parsed = extension == LocalBookParser.EpubFormat
             ? LocalBookParser.Epub(bytes, title)
-            : LocalBookParser.Txt(bytes, title, choice, chunkChars, Analyze);
+            : LocalBookParser.Txt(bytes, title, choice, chunkChars, SplitTxt);
 
         return new TocAnalysis(parsed.Title, parsed.Author, parsed.Cover, parsed.Table, parsed.Text);
     }
@@ -482,42 +483,11 @@ public sealed class LocalBookSource : IBookSource
         LineEndings.ToLf(TextEncodingDetector.Decode(File.ReadAllBytes(_library.PathOf(book))));
 
     /// <summary>
-    /// 先认手动指定的那条；没有指定就让规则自己挑一条；一条都挑不出来（或挑中了却切不出
-    /// 章节）才退回固定长度切分。用户看得见的分歧只有一处：兜底切分的标题是「第 N 节」。
+    /// txt 怎么切：把用户的启停覆盖叠上出厂规则表，再交给规则取舍那一层
+    /// （<see cref="TxtTocRulePicker"/>）。导入器拿的就是这一条——它自己不该懂规则。
     /// </summary>
-    private ChapterTable Analyze(string text, long? ruleId, int chunkChars)
-    {
-        if (ruleId is { } forcedId)
-        {
-            if (TxtTocRuleSet.BuiltInRules.FirstOrDefault(r => r.Id == forcedId) is { } forced)
-            {
-                var forcedChapters = TxtTocRuleSplitter.Split(text, forced);
-                if (forcedChapters.Count > 0)
-                {
-                    return new ChapterTable(forced.Name, forced.Id, forcedChapters);
-                }
-            }
-
-            // 指定的规则在这本书上切不出东西：退回兜底，而不是给用户一本空书。
-            return Fallback(text, chunkChars);
-        }
-
-        // 自动挑选只看「已启用」的那些：出厂状态叠上用户的启停覆盖。
-        var rule = TxtTocRuleSelector.Select(text, TxtTocRuleSet.Resolve(LockedOverrides()));
-        if (rule is not null)
-        {
-            var chapters = TxtTocRuleSplitter.Split(text, rule);
-            if (chapters.Count > 0)
-            {
-                return new ChapterTable(rule.Name, rule.Id, chapters);
-            }
-        }
-
-        return Fallback(text, chunkChars);
-    }
-
-    private static ChapterTable Fallback(string text, int chunkChars) =>
-        new(string.Empty, null, TxtChapterSplitter.Split(text, chunkChars));
+    private ChapterTable SplitTxt(string text, long? choice, int chunkChars) =>
+        TxtTocRulePicker.Split(text, choice, TxtTocRuleSet.Resolve(LockedOverrides()), chunkChars);
 
     private IReadOnlyDictionary<long, bool> LockedOverrides()
     {

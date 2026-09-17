@@ -6,7 +6,7 @@ namespace LightRead.Core.Library;
 /// <b>正文不在这里面。</b>章节表是书架与目录唯一需要的派生数据，所以它能被缓存、能被
 /// 落盘；而「读正文」那条路仍然每次都从原文件来。
 /// </summary>
-internal sealed record ChapterTable(
+public sealed record ChapterTable(
     string RuleName,
     long? RuleId,
     IReadOnlyList<LocalChapter> Chapters);
