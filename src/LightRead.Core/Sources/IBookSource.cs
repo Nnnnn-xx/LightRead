@@ -20,9 +20,14 @@ public interface IBookSource
         int chapterIndex,
         CancellationToken cancellationToken = default);
 
-    Task<LegadoResult<bool>> SaveProgressAsync(
-        BookProgress progress,
-        CancellationToken cancellationToken = default);
-
     Task<LegadoResult<byte[]>> GetCoverAsync(string coverUrl, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 回传进度的那条出口；本地书是 <c>null</c>。
+    ///
+    /// 「本地书不往网上传进度」因此<b>不是</b>靠一个条件判断挡住的：本地书源根本没有这个能力，
+    /// 调用方拿到 null 就没东西可调。原先这里挂着一个「什么都不做的 SaveProgressAsync」——
+    /// 那是个会撒谎的实现：接口说有这块能力，实现说我不做，而真正决定发不发的是调用方的一个 if。
+    /// </summary>
+    IProgressSink? ProgressSink { get; }
 }

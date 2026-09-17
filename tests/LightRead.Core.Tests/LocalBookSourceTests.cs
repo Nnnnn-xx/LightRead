@@ -179,26 +179,33 @@ public sealed class LocalBookSourceTests : IDisposable
     }
 
     [Fact]
-    public async Task 服务端进度回传对本地书是空操作但仍然算成功()
+    public void web书源有回传进度的能力而本地书源没有()
     {
-        var source = new LocalBookSource(LibraryRoot);
-        var path = WriteInbox("短篇.txt", "第一章 开始\n");
-        await source.ImportAsync([path]);
+        // 这条不变量是「有没有这个能力」，不是「实现里做不做」——
+        // 所以它不是靠调用方记得加 if 保住的。
+        Assert.Null(new LocalBookSource(LibraryRoot).ProgressSink);
 
-        var shelf = await source.GetBookshelfAsync();
-        var book = Assert.Single(shelf.Value!);
+        var web = new LegadoBookSource(new NoopClient());
+        Assert.Same(web, web.ProgressSink);
+    }
 
-        // 本地书的进度只写本机配置（组装根负责），书源这边什么都不该做——
-        // 但它也不该报失败，否则界面会弹一条无意义的错误。
-        var saved = await source.SaveProgressAsync(new BookProgress(
-            book.Name,
-            book.Author,
-            0,
-            0,
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            "第 1 节"));
+    /// <summary>只用来问一句「你有没有回传能力」的假客户端；被调到就说明问错了对象。</summary>
+    private sealed class NoopClient : ILegadoClient
+    {
+        public Task<LegadoResult<IReadOnlyList<Book>>> GetBookshelfAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
 
-        Assert.True(saved.IsSuccess, saved.ErrorMessage);
+        public Task<LegadoResult<IReadOnlyList<Chapter>>> GetChapterListAsync(string bookUrl, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<LegadoResult<string>> GetBookContentAsync(string bookUrl, int chapterIndex, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<LegadoResult<bool>> SaveProgressAsync(BookProgress progress, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<LegadoResult<byte[]>> GetCoverAsync(string coverUrl, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     [Fact]

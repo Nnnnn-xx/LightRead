@@ -70,6 +70,12 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>这个标识是不是书库里的书。组装根靠它判断手里这本书该走哪个书源。</summary>
     public bool Contains(string key) => _library.Find(key) is not null;
 
+    /// <summary>
+    /// 本地书没有回传进度的能力：它的进度只落在本机配置的 Positions 里。
+    /// 这里给 null 不是「不实现」，而是「没有这个能力」——调用方拿不到东西可调。
+    /// </summary>
+    public IProgressSink? ProgressSink => null;
+
     /// <summary>这本书能不能换目录规则。只有 txt 有——epub 的目录来自它自己的 nav。</summary>
     public bool SupportsTocRules(string key) => FormatOf(key) == TxtFormat;
 
@@ -264,14 +270,6 @@ public sealed class LocalBookSource : IBookSource
         return Task.FromResult(LegadoResult<string>.Ok(analysis.Text[chapter.Start..chapter.End]));
     }
 
-    public Task<LegadoResult<bool>> SaveProgressAsync(
-        BookProgress progress,
-        CancellationToken cancellationToken = default)
-    {
-        // 本地书没有服务端可回传：进度由组装根写进本机配置，这里什么都不该做。
-        // 也不该报失败——界面会为一条「本地书不需要回传」的错误提示打扰用户。
-        return Task.FromResult(LegadoResult<bool>.Ok(true));
-    }
 
     public Task<LegadoResult<byte[]>> GetCoverAsync(string coverUrl, CancellationToken cancellationToken = default)
     {

@@ -1050,18 +1050,17 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
+        // 本地书源没有回传能力（ProgressSink 是 null），所以这里不是「判断一下再跳过」，
+        // 而是根本没有东西可调——这条不变量是结构上的，不靠谁记得加 if。
+        if (SourceFor(book.BookUrl).ProgressSink is not { } sink)
+        {
+            return;
+        }
+
         try
         {
-            // 本地书一次网络都不该发：它的进度只落在本机配置的 Positions 里（PersistAnchor 负责）。
-            // 这是「本地书全程不触碰网络」那条不变量；漏了这一步，读本地书会拿书名去服务端匹配，
-            // 甚至把进度写到同名的另一本书上。
-            if (_localSource.Contains(book.BookUrl))
-            {
-                return;
-            }
-
             // 服务端按书名加作者匹配书籍；同名同作者会写串，这里只记日志不打扰用户。
-            await _webSource.SaveProgressAsync(new BookProgress(
+            await sink.SaveProgressAsync(new BookProgress(
                 book.Name,
                 book.Author,
                 anchor.ChapterIndex,
