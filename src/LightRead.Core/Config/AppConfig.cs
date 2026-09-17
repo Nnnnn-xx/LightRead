@@ -139,8 +139,8 @@ public sealed record BehaviorConfig
     public ManageThemeMode ManageTheme { get; init; } = ManageThemeMode.FollowSystem;
 
     /// <summary>
-    /// 管理窗开着时是否保留阅读窗。默认关闭（打开管理窗就让阅读窗让开）；
-    /// 调外观时打开它，才能一边改配色一边看阅读页的实际效果。
+    /// 常显阅读页：开着就一直挂着，不随鼠标移开而隐藏——调外观时用它一边改一边看实际效果。
+    /// 默认关闭。注意它的作用范围不止「管理窗开着」那一种场景：整条自动隐藏都会被它挂起。
     /// </summary>
     public bool KeepReadingVisible { get; init; }
 

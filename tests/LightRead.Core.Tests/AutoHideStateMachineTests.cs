@@ -193,4 +193,31 @@ public class AutoHideStateMachineTests
 
         Assert.Equal(ReadingVisibility.Hidden, machine.Visibility);
     }
+    [Fact]
+    public void 解除一个没挂起过的原因不会把已武装的窗口藏起来()
+    {
+        // 启动时那一次就是这样：阅读页刚自动打开（已武装），紧接着 Start() 调 SyncKeepVisible，
+        // 而常显本来就是关的、什么都没挂起——它却把状态改成了隐藏。窗口不跟着动，
+        // 于是屏幕上留着一个「状态是隐藏」的窗口，鼠标怎么移都不再被理会。
+        var machine = Started();
+        machine.Summoned();
+
+        machine.Resume(HideSuspendReason.KeepVisible, cursorInsideReadingWindow: false);
+
+        Assert.Equal(ReadingVisibility.VisibleArmed, machine.Visibility);
+    }
+
+    [Fact]
+    public void 真的挂起过再解除照旧按鼠标位置判定()
+    {
+        // 上一条不能把这条路挡住：真的挂起过、再解除，才是「鼠标在窗外就顺势隐藏」的时机。
+        var machine = Started();
+        machine.Summoned();
+        machine.Suspend(HideSuspendReason.KeepVisible);
+
+        machine.Resume(HideSuspendReason.KeepVisible, cursorInsideReadingWindow: false);
+
+        Assert.Equal(ReadingVisibility.Hidden, machine.Visibility);
+    }
+
 }

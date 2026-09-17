@@ -440,8 +440,15 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
+        // 状态说隐藏、窗口却还在屏幕上：那是两者脱节了（曾经有过——一次多余的 Resume 把
+        // 状态改成隐藏却没同步窗口），这种窗口对鼠标毫无反应。在这里顺手收掉，让它自愈。
         if (_visibility.Visibility == ReadingVisibility.Hidden)
         {
+            if (_reading?.IsVisible == true)
+            {
+                SyncVisibility();
+            }
+
             return;
         }
 
