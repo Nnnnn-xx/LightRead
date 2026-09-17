@@ -674,6 +674,25 @@ public sealed class LocalBookSourceTests : IDisposable
             Assert.Contains("写不回去", recovered.LibraryNote);
         }
     }
+    [Fact]
+    public async Task 写索引不留临时文件而且残留的临时文件不会被当成书()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+
+        // 索引是「写临时文件再原子换过去」写出来的：换过去之后那份临时的就不该在了。
+        Assert.False(File.Exists(Path.Combine(LibraryRoot, "library.json.tmp")));
+
+        // 上次写到一半被杀掉会留下它。重建书单时扫的是这个目录，不能把 .tmp 当书读。
+        File.WriteAllText(Path.Combine(LibraryRoot, "library.json.tmp"), "半截");
+        File.WriteAllText(Path.Combine(LibraryRoot, "library.json"), "{ 坏的");
+
+        var recovered = new LocalBookSource(LibraryRoot);
+
+        Assert.Equal("短篇", Assert.Single((await recovered.GetBookshelfAsync()).Value!).Name);
+        // 这一次重建顺手把它盖掉换过去了，所以它也不该剩下。
+        Assert.False(File.Exists(Path.Combine(LibraryRoot, "library.json.tmp")));
+    }
     private string WriteInbox(string fileName, string content)
     {
         Directory.CreateDirectory(Inbox);

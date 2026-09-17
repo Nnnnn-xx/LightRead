@@ -168,6 +168,56 @@ public class EpubReaderTests
         Assert.Equal("甲的内容", book.Chapters[0].Text);
     }
 
+    [Fact]
+    public void 封面条目解不开也返回失败而不是抛出去()
+    {
+        // 封面做得大一点，zip 才会真的压它；然后把压缩数据里一个字节改坏，解压必然失败。
+        // 原来这一下会从 Read 里抛出去：InvalidDataException 既不是 IOException 也不是
+        // UnauthorizedAccessException，导入那条路没人接，索引重建那条启动路更没人接。
+        var cover = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("cover-bytes-", 400)));
+        var bytes = EpubFixture.TwoChapters(cover);
+
+        var payload = PayloadOf(bytes, "OEBPS/cover.jpg");
+        Assert.True(payload > 0, "应当能在 zip 里找到封面条目");
+
+        bytes[payload + 5] ^= 0xFF;
+
+        var result = EpubReader.Read(bytes);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("读不出来", result.Error);
+    }
+
+    /// <summary>
+    /// zip 里某个条目的压缩数据从哪儿开始：扫本地文件头，按它自己的文件名字段认条目。
+    ///
+    /// 只认本地文件头那个签名（PK\x03\x04）——中央目录里也有同样的文件名，但签名是 PK\x01\x02。
+    /// 别按「内容里找到这段字节」来定位：那样找到的可能是压缩数据里的偶然巧合，也可能是中央目录。
+    /// </summary>
+    private static int PayloadOf(byte[] zip, string name)
+    {
+        for (var i = 0; i + 30 <= zip.Length; i++)
+        {
+            if (zip[i] != 0x50 || zip[i + 1] != 0x4B || zip[i + 2] != 0x03 || zip[i + 3] != 0x04)
+            {
+                continue;
+            }
+
+            var nameLength = zip[i + 26] | (zip[i + 27] << 8);
+            var extraLength = zip[i + 28] | (zip[i + 29] << 8);
+            var start = i + 30;
+
+            if (start + nameLength > zip.Length ||
+                Encoding.ASCII.GetString(zip, start, nameLength) != name)
+            {
+                continue;
+            }
+
+            return start + nameLength + extraLength;
+        }
+
+        return -1;
+    }
     private static EpubBook ReadOk(byte[] bytes)
     {
         var result = EpubReader.Read(bytes);

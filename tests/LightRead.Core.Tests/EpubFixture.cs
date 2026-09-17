@@ -19,7 +19,10 @@ internal static class EpubFixture
         """;
 
     /// <summary>两章、书名与作者齐备；给了 cover 就带上封面。</summary>
-    public static byte[] TwoChapters(byte[]? cover = null, string title = "夜的命名术")
+    public static byte[] TwoChapters(
+        byte[]? cover = null,
+        string title = "夜的命名术",
+        CompressionLevel level = CompressionLevel.Optimal)
     {
         var items = new StringBuilder()
             .Append("""<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>""")
@@ -55,19 +58,26 @@ internal static class EpubFixture
             entries.Add(("OEBPS/cover.jpg", cover));
         }
 
-        return Zip([.. entries]);
+        return Zip(level, [.. entries]);
     }
 
     public static byte[] Bytes(string content) => new UTF8Encoding(false).GetBytes(content);
 
-    public static byte[] Zip(params (string Name, byte[] Content)[] entries)
+    public static byte[] Zip(params (string Name, byte[] Content)[] entries) =>
+        Zip(CompressionLevel.Optimal, entries);
+
+    /// <summary>
+    /// 不压缩地拼一个 zip。要造「某一段数据坏掉」的样本时用它：原样存的条目，内容在 zip 里
+    /// 一个字节不改地躺着，于是能按内容找到它、把那个字节改坏（CRC 就对不上了）。
+    /// </summary>
+    public static byte[] Zip(CompressionLevel level, params (string Name, byte[] Content)[] entries)
     {
         using var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
         {
             foreach (var (name, content) in entries)
             {
-                var entry = zip.CreateEntry(name);
+                var entry = zip.CreateEntry(name, level);
                 using var target = entry.Open();
                 target.Write(content);
             }

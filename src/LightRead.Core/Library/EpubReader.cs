@@ -69,7 +69,17 @@ public static class EpubReader
 
         using (zip)
         {
-            return ReadPackage(zip);
+            try
+            {
+                return ReadPackage(zip);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException)
+            {
+                // 条目坏了（zip 里某一段解不开，最典型是封面）不该从这个方法里抛出去：它已经
+                // 承诺给一个结果，而调用方拿它当结果用——导入那条路没人接，索引重建那条**启动**
+                // 路径更没人接。理由照原样带回去。
+                return EpubReadResult.Fail($"这个 epub 里有读不出来的内容：{ex.Message}");
+            }
         }
     }
     /// <summary>
@@ -126,7 +136,11 @@ public static class EpubReader
         var manifest = BuildManifest(opf, basePath);
 
         var navHref = manifest.Values.FirstOrDefault(i => HasProperty(i.Properties, "nav")).Href;
-        var ncxHref = manifest.Values.FirstOrDefault(i => i.MediaType.Contains("dtbncx", StringComparison.OrdinalIgnoreCase)).Href;
+        // ncx 的标准声明是清单里那个 dtbncx 的 media-type，但有的书只靠 spine 上的 toc="…"
+        // 指过来（media-type 写成别的，甚至不写）。只认 media-type 就会漏掉它。
+        var ncxHref = manifest.Values
+            .FirstOrDefault(i => i.MediaType.Contains("dtbncx", StringComparison.OrdinalIgnoreCase)).Href
+            ?? SpineTocHref(opf, manifest);
 
         // 目录：nav 优先，没有就退回 ncx；两者都没有就只剩 spine。
         var toc = ReadNav(zip, navHref) ?? ReadNcx(zip, ncxHref) ?? [];
@@ -152,6 +166,14 @@ public static class EpubReader
             Author: Metadata(opf, "creator"),
             Cover: ReadCover(zip, opf, manifest),
             Chapters: chapters));
+    }
+    /// <summary>spine 上的 toc 属性指的是清单里哪个条目的 id——有的书只用这个声明 ncx。</summary>
+    private static string? SpineTocHref(
+        XDocument opf,
+        Dictionary<string, (string Href, string Properties, string MediaType)> manifest)
+    {
+        var idref = (string?)opf.Descendants(OpfNs + "spine").FirstOrDefault()?.Attribute("toc");
+        return idref is not null && manifest.TryGetValue(idref, out var item) ? item.Href : null;
     }
 
     private static Dictionary<string, (string Href, string Properties, string MediaType)> BuildManifest(

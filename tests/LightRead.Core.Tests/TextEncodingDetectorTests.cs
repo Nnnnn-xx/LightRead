@@ -70,4 +70,28 @@ public class TextEncodingDetectorTests
     {
         Assert.Equal(string.Empty, TextEncodingDetector.Decode([]));
     }
+    [Fact]
+    public void 没有BOM的UTF16也认得出来()
+    {
+        // 中文 Windows 上的一些老工具会不带 BOM 就写 UTF-16。不认的话它会漏到严格 UTF-8
+        // （UTF-16 的字节常有前半段还算合法的，于是解出一串夹着 NUL 的垃圾）再落到 GB18030，
+        // 而 GB18030 什么字节都收——就再也纠不回来了。
+        // 用 ASCII 内容：那种 UTF-16 里的 NUL 全落在同一侧，判据最清楚。
+        var text = "Chapter One, and so it begins";
+
+        Assert.Equal(text, TextEncodingDetector.Decode(Encoding.Unicode.GetBytes(text)));
+        Assert.Equal(text, TextEncodingDetector.Decode(Encoding.BigEndianUnicode.GetBytes(text)));
+    }
+
+    [Fact]
+    public void 汉字的UTF16两侧都有NUL时宁可不猜也不猜错()
+    {
+        // 汉字里「一」(U+4E00) 这类字在小端下会把 NUL 放在偶数位，单看 NUL 的分布跟大端分不开。
+        // 这时不猜：猜错等于把一本好书读成乱码，而不猜至少还留着原来那条路。
+        var decoded = TextEncodingDetector.Decode(Encoding.Unicode.GetBytes("一 一 一 一"));
+
+        Assert.NotEqual("一 一 一 一", decoded);
+        // 落回严格 UTF-8 的结果：NUL 是合法 UTF-8，所以它「解得动」，只是内容没意义。
+        Assert.Contains('\0', decoded);
+    }
 }

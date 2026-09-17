@@ -23,15 +23,7 @@ public class EpubTocTests
     [Fact]
     public void 没有nav时退回ncx()
     {
-        var ncx = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
-              <navMap>
-                <navPoint><navLabel><text>ncx 甲章</text></navLabel><content src="a.xhtml"/></navPoint>
-                <navPoint><navLabel><text>ncx 乙章</text></navLabel><content src="b.xhtml"/></navPoint>
-              </navMap>
-            </ncx>
-            """;
+        var ncx = Ncx();
 
         var book = ReadOk(Build(ncx: ncx));
 
@@ -154,6 +146,28 @@ public class EpubTocTests
         Assert.Equal("乙的内容", book.Chapters[1].Text);
     }
 
+    [Fact]
+    public void ncx只由spine的toc属性声明时也找得到()
+    {
+        // 有的书把 ncx 的 media-type 写成别的（甚至不写），只靠 spine 上的 toc="…" 指过来。
+        // 只认 media-type 就会漏掉它，整本书退回 spine 顺序——章名全变成文档自己的标题。
+        var book = ReadOk(Build(
+            ncx: Ncx(),
+            ncxMediaType: "application/xml",
+            spineDeclaresToc: true));
+
+        Assert.Equal(["ncx 甲章", "ncx 乙章"], book.Chapters.Select(c => c.Title));
+    }
+
+    private static string Ncx() => """
+        <?xml version="1.0" encoding="utf-8"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+          <navMap>
+            <navPoint><navLabel><text>ncx 甲章</text></navLabel><content src="a.xhtml"/></navPoint>
+            <navPoint><navLabel><text>ncx 乙章</text></navLabel><content src="b.xhtml"/></navPoint>
+          </navMap>
+        </ncx>
+        """;
     private static EpubBook ReadOk(byte[] bytes)
     {
         var result = EpubReader.Read(bytes);
@@ -178,6 +192,8 @@ public class EpubTocTests
     private static byte[] Build(
         string? nav = null,
         string? ncx = null,
+        string ncxMediaType = "application/x-dtbncx+xml",
+        bool spineDeclaresToc = false,
         string[]? spine = null,
         string? pageA = null,
         string? pageB = null,
@@ -199,10 +215,11 @@ public class EpubTocTests
 
         if (ncx is not null)
         {
-            items.Append("""<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""");
+            items.Append($"""<item id="ncx" href="toc.ncx" media-type="{ncxMediaType}"/>""");
         }
 
         var refs = string.Concat((spine ?? ["a", "b"]).Select(id => $"""<itemref idref="{id}"/>"""));
+        var spineTag = spineDeclaresToc ? """<spine toc="ncx">""" : "<spine>";
 
         var opf = $"""
             <?xml version="1.0" encoding="utf-8"?>
@@ -212,7 +229,7 @@ public class EpubTocTests
                 <dc:creator>会说话的肘子</dc:creator>
               </metadata>
               <manifest>{items}</manifest>
-              <spine>{refs}</spine>
+              {spineTag}{refs}</spine>
             </package>
             """;
 

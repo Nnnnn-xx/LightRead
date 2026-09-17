@@ -173,9 +173,43 @@ internal sealed class BookLibrary
         }
     }
 
+    /// <summary>
+    /// 写索引。先写一份临时文件，再把它换到索引的位置——不做「先截断再写」。
+    ///
+    /// 原来那一句 File.WriteAllText 是先截断再写的：进程若在写的过程中被杀掉（或断电、
+    /// 或另一个实例同时在写），留下的就是半个文件，而半个文件是解不动的——下次启动就
+    /// 得靠重建来兜。换成「写临时文件 + 原子替换」之后，索引这个位置要么是旧的整份，
+    /// 要么是新的整份，不存在半份。临时文件与索引同目录，替换才是原子的。
+    /// </summary>
     private void Save()
     {
         Directory.CreateDirectory(Root);
-        File.WriteAllText(Path.Combine(Root, IndexFileName), JsonSerializer.Serialize(_books, JsonOptions));
+
+        var path = Path.Combine(Root, IndexFileName);
+        var temp = path + ".tmp";
+
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(_books, JsonOptions));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 留下半截临时文件不好看，但它不是书（扩展名不认得），下次写也会盖掉它。
+            TryDelete(temp);
+            throw;
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 删不掉就算了：它是 .tmp，重建时扫描按扩展名认书，不会把它当书读。
+        }
     }
 }

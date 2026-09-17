@@ -58,6 +58,14 @@ public static class TextEncodingDetector
             return Encoding.UTF8.GetString(bytes, Utf8Bom.Length, bytes.Length - Utf8Bom.Length);
         }
 
+        // 没带 BOM 的 UTF-16：中文 Windows 上的一些老工具会这么输出。这一步不能省——漏下去
+        // 先试严格 UTF-8（UTF-16 的字节往往前半段还算合法，于是解出一串夹着 NUL 的垃圾），
+        // 再落到 GB18030，而它什么字节都收，就再也纠不回来了。
+        if (GuessUtf16(bytes) is { } utf16)
+        {
+            return utf16.GetString(bytes);
+        }
+
         try
         {
             return StrictUtf8.GetString(bytes);
@@ -66,5 +74,57 @@ public static class TextEncodingDetector
         {
             return Gb18030.GetString(bytes);
         }
+    }
+
+    /// <summary>
+    /// 没带 BOM 的 UTF-16 猜一把，猜不出就是 null（正常情况）。
+    ///
+    /// 判据是 NUL 的分布：UTF-16 里每个 ASCII 字符都带一个 NUL 字节，于是「NUL 很多、
+    /// 而且几乎都落在同一侧（奇数位＝小端，偶数位＝大端）」基本只可能是它。汉字的 UTF-16
+    /// 里 NUL 会落在两侧，那时**故意不猜**——猜错等于把一本好书读成乱码，而不猜至少还留着
+    /// 原来那条路（严格 UTF-8 → GB18030），而 GB18030 的正文里本来就几乎不出现 NUL。
+    /// </summary>
+    private static Encoding? GuessUtf16(byte[] bytes)
+    {
+        // UTF-16 的字节数必然是偶数；奇数长度直接排除。
+        if (bytes.Length < 4 || bytes.Length % 2 != 0)
+        {
+            return null;
+        }
+
+        var probe = Math.Min(64, bytes.Length);
+        var even = 0;
+        var odd = 0;
+
+        for (var i = 0; i < probe; i++)
+        {
+            if (bytes[i] != 0)
+            {
+                continue;
+            }
+
+            if (i % 2 == 0)
+            {
+                even++;
+            }
+            else
+            {
+                odd++;
+            }
+        }
+
+        var many = Math.Max(even, odd);
+        var few = Math.Min(even, odd);
+
+        // 三个条件都要：NUL 够多、占探测长度至少 1/8、而且明显偏向一侧。
+        // 偏向这一条最关键——汉字里 U+XX00 这类字（如「一」）在**小端**下会把 NUL 放在
+        // 偶数位，单看分布跟大端分不开；那时两侧都不占优，于是不猜。
+        if (many < 4 || many < probe / 8 || many < few * 4)
+        {
+            return null;
+        }
+
+        // NUL 落在奇数位 = 低字节恒为 0 = 小端。
+        return odd > even ? Encoding.Unicode : Encoding.BigEndianUnicode;
     }
 }
