@@ -50,9 +50,21 @@ public sealed class Paginator
         string text,
         PageBox box,
         int firstPageReservedLines = 0,
+        double paragraphSpacing = 0) =>
+        Paginate(BreakIntoLinesCore(text, box.Width), text, box, firstPageReservedLines, paragraphSpacing);
+
+    /// <summary>
+    /// 按<b>已经断好的行</b>切页。
+    /// 断行是这一步的全部成本（逐行二分 + 每次探测一次字体度量），而调用方往往已经算过一次，
+    /// 所以这里收现成的行——同一份文本、同一个宽度不该被断两遍。
+    /// </summary>
+    public IReadOnlyList<TextPage> Paginate(
+        IReadOnlyList<TextPage> lines,
+        string text,
+        PageBox box,
+        int firstPageReservedLines = 0,
         double paragraphSpacing = 0)
     {
-        var lines = BreakIntoLinesCore(text, box.Width);
 
         var linesPerPage = Math.Max(1, LinesPerPage(box.Height));
         var firstPageLines = Math.Max(1, linesPerPage - Math.Max(0, firstPageReservedLines));
@@ -182,10 +194,33 @@ public sealed class Paginator
     /// </summary>
     private int LongestFittingLength(string text, int start, int limit, double width)
     {
-        var low = 1;
-        var high = limit;
-        var best = 1;
+        // 先用指数探测把区间压到"一行量级"，再在窄区间里二分。
+        //
+        // 不能直接对 [1, limit] 二分：limit 是"到下一个换行符"，遇到不带换行的
+        // 超长整段时它就等于剩余全文——于是每行都在几千字的区间里二分、每次都量一个长串，
+        // 整章退化成 O(n²)（实测 14k 字不分段要 5 秒）。指数探测让区间长度只跟
+        // "一行能装多少字符"有关，与 limit 无关。
+        var best = 0;
+        var probe = 1;
+        while (probe <= limit && _measurer.MeasureWidth(text, start, probe) <= width)
+        {
+            best = probe;
+            if (probe == limit)
+            {
+                return limit;   // 整段都装得下
+            }
 
+            probe = (int)Math.Min(limit, (long)probe * 2);
+        }
+
+        if (best == 0)
+        {
+            return 1;           // 一个字符都装不下也必须返回 1，否则排版会原地踏步
+        }
+
+        // 只剩 (best, probe) 这一段没验过。
+        var low = best + 1;
+        var high = probe - 1;
         while (low <= high)
         {
             var middle = low + ((high - low) / 2);
