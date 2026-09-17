@@ -91,14 +91,14 @@ public sealed partial class LegadoClient : ILegadoClient
             durChapterTime = progress.DurChapterTime,
             durChapterTitle = progress.DurChapterTitle,
         }, ProgressJsonOptions);
-
+        // ConfigureAwait(false)：退出时要在界面线程上有界地等这一枪（见 AppHost.FlushProgressAndWait），这条链不能回到界面线程。
         var outcome = await SendAsync(
             SaveProgressPath,
             () => new HttpRequestMessage(HttpMethod.Post, SaveProgressPath)
             {
                 Content = new StringContent(payload, Encoding.UTF8, "application/json"),
             },
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
 
         return outcome.Ok ? LegadoResult<bool>.Ok(true) : LegadoResult<bool>.Fail(outcome.Message);
     }
@@ -112,7 +112,7 @@ public sealed partial class LegadoClient : ILegadoClient
 
         for (var attempt = 0; ; attempt++)
         {
-            var (ok, bytes, message) = await TryGetBytesAsync(url, CoverPath, cancellationToken);
+            var (ok, bytes, message) = await TryGetBytesAsync(url, CoverPath, cancellationToken).ConfigureAwait(false);
             if (ok)
             {
                 return LegadoResult<byte[]>.Ok(bytes!);
@@ -123,7 +123,7 @@ public sealed partial class LegadoClient : ILegadoClient
                 return LegadoResult<byte[]>.Fail(message);
             }
 
-            await _delays.DelayAsync(_options.RetryDelays[attempt], cancellationToken);
+            await _delays.DelayAsync(_options.RetryDelays[attempt], cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -138,7 +138,7 @@ public sealed partial class LegadoClient : ILegadoClient
             var outcome = await SendAsync(
                 path,
                 () => new HttpRequestMessage(HttpMethod.Get, query.Length == 0 ? path : path + "?" + query),
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             if (outcome.Ok)
             {
@@ -157,7 +157,7 @@ public sealed partial class LegadoClient : ILegadoClient
                 return LegadoResult<T>.Fail(outcome.Message);
             }
 
-            await _delays.DelayAsync(_options.RetryDelays[attempt], cancellationToken);
+            await _delays.DelayAsync(_options.RetryDelays[attempt], cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -182,8 +182,8 @@ public sealed partial class LegadoClient : ILegadoClient
         try
         {
             using var request = requestFactory();
-            using var response = await _http.SendAsync(request, timeout.Token);
-            var body = await response.Content.ReadAsStringAsync(timeout.Token);
+            using var response = await _http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
 
             if (IsEchoOfMissingEndpoint(body, path))
             {
@@ -240,8 +240,8 @@ public sealed partial class LegadoClient : ILegadoClient
 
         try
         {
-            using var response = await _http.GetAsync(url, timeout.Token);
-            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            using var response = await _http.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
 
             if (IsEchoOfMissingEndpoint(Encoding.UTF8.GetString(bytes), path))
             {

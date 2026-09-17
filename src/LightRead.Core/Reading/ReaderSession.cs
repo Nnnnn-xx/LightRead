@@ -108,6 +108,21 @@ public sealed class ReaderSession
 
     public ReadingAnchor Anchor => new(ChapterIndex, ChapterRawOffset);
 
+    /// <summary>
+    /// 当前这一章的原始正文。回传进度要用它——服务端存的位置在它自己的下标空间里
+    /// （见 <see cref="LegadoPosition"/>），只有正文在手时才能换算过去。还没读进来就是 null。
+    /// </summary>
+    public string? RawChapterText
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _contentCache.TryGetValue(ChapterIndex, out var raw) ? raw : null;
+            }
+        }
+    }
+
     public bool HasBook => CurrentBook is not null;
 
     public int PageCount => Pages.Count;
@@ -122,12 +137,20 @@ public sealed class ReaderSession
     public double BookFraction =>
         Catalog is null ? 0 : Catalog.BookProgressAt(ChapterIndex, ChapterFraction);
 
-    /// <summary>打开一本书：拿章节表，然后落到指定的阅读锚点上。</summary>
+    /// <summary>
+    /// 打开一本书：拿章节表，然后落到指定的阅读锚点上。
+    /// </summary>
+    /// <param name="anchorPosMapper">
+    /// 把调用方给的章内位置换成本章正文里的原始下标。锚点有时候是从别处拿来的
+    /// （比如服务端存的 durChapterPos，那边的下标空间和这里不一样），而正文要读进来才有，
+    /// 所以这一步只能等正文到手再做。为 null 表示锚点本来就是原始下标。
+    /// </param>
     public async Task<OpenOutcome> OpenAsync(
         Book book,
         ReadingAnchor anchor,
         PageBox box,
         SanitizerOptions sanitizerOptions,
+        Func<string, int, int>? anchorPosMapper = null,
         CancellationToken cancellationToken = default)
     {
         var chapters = await _source.GetChapterListAsync(book.BookUrl, cancellationToken);
@@ -145,14 +168,20 @@ public sealed class ReaderSession
         Catalog = new ChapterCatalog(chapters.Value);
         ClearCache();
 
-        return await LoadChapterAsync(anchor.ChapterIndex, anchor.ChapterPos, box, sanitizerOptions, cancellationToken);
+        return await LoadChapterAsync(
+            anchor.ChapterIndex,
+            anchor.ChapterPos,
+            box,
+            sanitizerOptions,
+            anchorPosMapper,
+            cancellationToken);
     }
 
     public Task<OpenOutcome> GoToChapterAsync(
         int chapterIndex,
         int chapterPos,
         CancellationToken cancellationToken = default) =>
-        LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, cancellationToken);
+        LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, null, cancellationToken);
 
     /// <summary>换一套字体度量之后重排。换配色不该把正在读的书关掉。</summary>
     public void UpdateMeasurer(ITextMeasurer measurer)
@@ -285,7 +314,7 @@ public sealed class ReaderSession
 
         // 往回走落到上一章末尾；往前走落到下一章开头。
         var targetPos = delta < 0 ? int.MaxValue : 0;
-        return await LoadChapterAsync(target, targetPos, _box, _sanitizerOptions, cancellationToken);
+        return await LoadChapterAsync(target, targetPos, _box, _sanitizerOptions, null, cancellationToken);
     }
 
     private async Task<OpenOutcome> LoadChapterAsync(
@@ -293,6 +322,7 @@ public sealed class ReaderSession
         int chapterPos,
         PageBox box,
         SanitizerOptions sanitizerOptions,
+        Func<string, int, int>? anchorPosMapper,
         CancellationToken cancellationToken)
     {
         if (CurrentBook is null || Catalog is null)
@@ -314,7 +344,10 @@ public sealed class ReaderSession
         _box = box;
         _sanitizerOptions = sanitizerOptions;
         ChapterIndex = chapterIndex;
-        ChapterRawOffset = Math.Max(0, chapterPos);
+        // 锚点是从别处拿来的（比如服务端存的位置）就先换算成本章正文里的原始下标。
+        // 正文刚到手，所以这一步只能在这里做。
+        var rawOffset = anchorPosMapper is null ? chapterPos : anchorPosMapper(raw.Value, chapterPos);
+        ChapterRawOffset = Math.Max(0, rawOffset);
         Repaginate(raw.Value);
         return OpenOutcome.Ok;
     }

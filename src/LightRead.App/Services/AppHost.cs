@@ -2,7 +2,6 @@ using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Threading;
 using LightRead.App.Interop;
 using LightRead.App.Views;
 using LightRead.Core.Behavior;
@@ -24,8 +23,13 @@ internal sealed class AppHost : IDisposable
 {
     private static readonly TimeSpan ProgressThrottle = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// 退出（或换服务地址）前最多等进度回传多久。等的是界面线程，但写回那条链不回到界面线程，
+    /// 所以不会自己卡自己；1 秒是上限，通了通常就是个位数毫秒。
+    /// </summary>
+    private static readonly TimeSpan ProgressFlushWait = TimeSpan.FromSeconds(1);
+
     private readonly ConfigStore _store;
-    private readonly DispatcherTimer _progressTimer;
 
     private AppConfig _config;
     private HttpClient _http;
@@ -77,9 +81,9 @@ internal sealed class AppHost : IDisposable
         _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
-        // 服务端不稳是已知条件，所以位置定期兜底回传一次，而不是只在关键节点上。
-        _progressTimer = new DispatcherTimer { Interval = ProgressThrottle };
-        _progressTimer.Tick += (_, _) => RequestProgressWrite(force: true);
+        // 回传的时机就三个：翻页（受 10 秒节流）、窗口隐藏（强制）、退出或换地址（强制，退出还等它落地）。
+        // 以前这里还挂着一个 10 秒定时器兜底，但它跟节流窗口一样长、又是强制的，等于把翻页那一枪
+        // 全吃掉了——真正在发的一直是那个心跳。去掉之后节拍由翻页决定：位置变了才发，最多晚 10 秒。
     }
 
     public AppConfig Config => _config;
@@ -149,7 +153,6 @@ internal sealed class AppHost : IDisposable
 
         SyncKeepVisible();
 
-        _progressTimer.Start();
         _ = ProbeServerAsync();
     }
 
@@ -365,7 +368,11 @@ internal sealed class AppHost : IDisposable
         _config = _config.WithBehavior(_config.Behavior with { ServerAddress = normalized });
         Persist();
 
-        _http.Dispose();
+        // 换地址就等于把这台服务扔掉：先把手上的位置发给它（这一枪走的是旧连接）。
+        // 但这里不能等——旧地址多半正是刚发现不对的那个，在装着全局鼠标钩子的界面线程上等它，
+        // 等的是全机器的鼠标。所以让它打完再释放旧连接：不等，也不提前把请求掐掉。
+        var previous = _http;
+        _ = FlushProgressAsync().ContinueWith(_ => previous.Dispose(), TaskScheduler.Default);
         _http = BuildHttpClient(normalized);
         _client = new LegadoClient(_http);
         _webSource = new LegadoBookSource(_client);
@@ -916,15 +923,34 @@ internal sealed class AppHost : IDisposable
 
     public async Task OpenBookAsync(ShelfEntry entry)
     {
-        var anchor = _config.Behavior.Positions.TryGetValue(entry.Book.BookUrl, out var saved)
-            ? saved
-            : new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos);
+        // 本机存的位置本来就是「原始正文下标」；服务端存的那个在它自己的下标空间里（图片标签不占位置），
+        // 所以只有它需要换算——而正文要等读进来才有，换算这一步只能交给会话在读到正文之后做。
+        if (_config.Behavior.Positions.TryGetValue(entry.Book.BookUrl, out var saved))
+        {
+            await OpenBookAsync(entry, saved, anchorPosMapper: null);
+            return;
+        }
 
-        await OpenBookAsync(entry, anchor);
+        Func<string, int, int>? fromServerSpace =
+            entry.Kind == BookSourceKind.Web ? LegadoPosition.ToRaw : null;
+
+        await OpenBookAsync(
+            entry,
+            new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos),
+            fromServerSpace);
     }
 
     /// <summary>打开这本书并落在指定的锚点上——换目录规则之后用它落到迁移后的位置。</summary>
-    public async Task OpenBookAsync(ShelfEntry entry, ReadingAnchor anchor)
+    public async Task OpenBookAsync(ShelfEntry entry, ReadingAnchor anchor) =>
+        await OpenBookAsync(entry, anchor, anchorPosMapper: null);
+
+    /// <param name="anchorPosMapper">
+    /// 锚点是从服务端那个下标空间拿来的时候，用它换成本项目正文里的原始下标（见 <see cref="LegadoPosition"/>）。
+    /// </param>
+    private async Task OpenBookAsync(
+        ShelfEntry entry,
+        ReadingAnchor anchor,
+        Func<string, int, int>? anchorPosMapper)
     {
         var book = entry.Book;
 
@@ -932,7 +958,12 @@ internal sealed class AppHost : IDisposable
         _session.UseSource(entry.Kind == BookSourceKind.Local ? _localSource : _webSource);
 
         // 先按当前窗口尺寸排一次，再把阅读窗叫出来。
-        var outcome = await _session.OpenAsync(book, anchor, CurrentPageBox(), CurrentSanitizerOptions());
+        var outcome = await _session.OpenAsync(
+            book,
+            anchor,
+            CurrentPageBox(),
+            CurrentSanitizerOptions(),
+            anchorPosMapper);
         if (!outcome.IsSuccess)
         {
             _lastError = outcome.ErrorMessage;
@@ -1086,27 +1117,47 @@ internal sealed class AppHost : IDisposable
         UpdateBehavior(_config.Behavior with { Positions = positions, LastBookUrl = book.BookUrl });
     }
 
+    /// <summary>翻页与隐藏都从这儿过一道；非强制时受节流限制，强制时立刻发。</summary>
     public void RequestProgressWrite(bool force)
     {
-        var book = _session.CurrentBook;
-        if (book is null)
+        if (_session.CurrentBook is null)
         {
             return;
         }
 
-        var now = DateTime.UtcNow;
-        if (!force && now - _lastProgressWrite < ProgressThrottle)
+        if (!force && DateTime.UtcNow - _lastProgressWrite < ProgressThrottle)
         {
             return;
         }
 
-        _lastProgressWrite = now;
-        _ = WriteProgressAsync(_session.Anchor, _session.ChapterTitle);
+        _ = FlushProgressAsync();
     }
 
-    public void FlushProgress() => RequestProgressWrite(force: true);
+    /// <summary>
+    /// 临走再回传一次，并且等它落地（最多等 <see cref="ProgressFlushWait"/>）。等的是界面线程，
+    /// 但这条链从头到尾都不回到界面线程（写回那一步是 ConfigureAwait(false)），两边不会互相卡住；
+    /// 而且调用它的地方全局鼠标钩子已经先摘掉了，等这一会儿不会拖住别的程序。
+    /// </summary>
+    public void FlushProgressAndWait() => FlushProgressAsync().Wait(ProgressFlushWait);
 
-    private async Task WriteProgressAsync(ReadingAnchor anchor, string chapterTitle)
+    /// <summary>把当前位置立刻回传一次，并把这一枪交给调用方。</summary>
+    private Task FlushProgressAsync()
+    {
+        if (_session.CurrentBook is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        _lastProgressWrite = DateTime.UtcNow;
+        return WriteProgressAsync(_session.Anchor, _session.ChapterTitle, _session.RawChapterText);
+    }
+
+    /// <summary>
+    /// 把当前位置回传给服务端。章内偏移要先换到服务端自己的下标空间去——它那边的图片标签不占位置，
+    /// 我们这边一个字都不少（见 <see cref="LegadoPosition"/>）。正文拿不到就按原样发：
+    /// 宁可差一张图，也不要因为某一次取正文失败就整段不回传。
+    /// </summary>
+    private async Task WriteProgressAsync(ReadingAnchor anchor, string chapterTitle, string? rawChapterText)
     {
         var book = _session.CurrentBook;
         if (book is null)
@@ -1128,9 +1179,9 @@ internal sealed class AppHost : IDisposable
                 book.Name,
                 book.Author,
                 anchor.ChapterIndex,
-                anchor.ChapterPos,
+                rawChapterText is null ? anchor.ChapterPos : LegadoPosition.ToServer(rawChapterText, anchor.ChapterPos),
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                chapterTitle));
+                chapterTitle)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1377,13 +1428,12 @@ internal sealed class AppHost : IDisposable
         _mouse?.Dispose();
 
         PersistAnchor();
-        FlushProgress();
+        FlushProgressAndWait();
         Application.Current.Shutdown();
     }
 
     public void Dispose()
     {
-        _progressTimer.Stop();
         _mouse?.Dispose();
         _hotkeys?.Dispose();
         _http.Dispose();
