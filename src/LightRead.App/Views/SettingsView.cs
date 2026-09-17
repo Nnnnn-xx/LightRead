@@ -319,7 +319,8 @@ internal sealed class SettingsView : Grid
                 rule.Name,
                 check,
                 () => _host.IsTocRuleEnabled(rule.Id),
-                value => _ = _host.SetTocRuleEnabledAsync(rule.Id, value)));
+                value => _ = _host.SetTocRuleEnabledAsync(rule.Id, value),
+                RuleLabelWidth));
 
             if (rule.Example is { Length: > 0 } example)
             {
@@ -704,11 +705,24 @@ internal sealed class SettingsView : Grid
         return row;
     }
 
-    private TextBlock Label(string text) => new()
+    /// <summary>一行里那个固定的标签列多宽。给窄了，文字会溢到右边压在控件底下。</summary>
+    private const double LabelWidth = 130;
+
+    /// <summary>
+    /// 目录规则那页的标签列。规则名最长的到 227px（「Chapter/Section/Part/Episode 序号 标题」），
+    /// 比默认那列宽得多——那一页原来就是被这一点弄坏的：文字溢出去，画到了右边的胶囊开关底下。
+    /// 这个数是量出来的，不是估的（26 条里只有 3 条超过 130）。
+    /// </summary>
+    private const double RuleLabelWidth = 250;
+
+    private TextBlock Label(string text, double width = LabelWidth) => new()
     {
         Text = text,
         Foreground = Text,
-        Width = 130,
+        Width = width,
+        // 万一某个名字比这一列还宽（把系统字号调大了也算），宁可换行，也不溢出去压在控件上——
+        // 那样看上去就像左边那截文字「被开关截断了」。
+        TextWrapping = TextWrapping.Wrap,
         VerticalAlignment = VerticalAlignment.Center,
     };
 
@@ -824,7 +838,12 @@ internal sealed class SettingsView : Grid
         return row;
     }
 
-    private UIElement CheckRow(string label, CheckBox check, Func<bool> read, Action<bool> apply)
+    private UIElement CheckRow(
+        string label,
+        CheckBox check,
+        Func<bool> read,
+        Action<bool> apply,
+        double labelWidth = LabelWidth)
     {
         check.IsChecked = read();
         check.VerticalContentAlignment = VerticalAlignment.Center;
@@ -844,7 +863,7 @@ internal sealed class SettingsView : Grid
         };
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-        row.Children.Add(Label(label));
+        row.Children.Add(Label(label, labelWidth));
         row.Children.Add(check);
         return row;
     }
