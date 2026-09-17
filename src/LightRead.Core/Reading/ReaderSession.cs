@@ -31,6 +31,26 @@ public sealed class ReaderSession
     private int _chapterRawLength;
     private IReadOnlyList<TextPage> _lines = [];
 
+    /// <summary>
+    /// 上一次「清洗 + 断行」的结果。
+    ///
+    /// 那两步只取决于原始文本、清洗选项、宽度和字体度量，跟高度 / 页眉行数 / 段间距无关
+    /// —— 竖向缩放时只有高度在变，所以每次重排都能命中，重排就只剩下线性的切页。
+    ///
+    /// 命中条件是把四个输入逐项比一遍（文本与度量用引用比），所以<b>不需要任何失效回调</b>：
+    /// 换字号会换掉度量实例、换章会换掉文本实例、切"去掉段首全角空格"会改选项，
+    /// 任何一项不同都会自动 miss。这也是当初没写失效逻辑的原因——写失效点迟早会漏一个。
+    /// </summary>
+    private BreakCache? _breakCache;
+
+    private sealed record BreakCache(
+        string Raw,
+        SanitizerOptions Options,
+        double Width,
+        ITextMeasurer Measurer,
+        SanitizedText Sanitized,
+        IReadOnlyList<TextPage> Lines);
+
     public ReaderSession(ILegadoClient client, ITextMeasurer measurer)
     {
         _client = client;
@@ -275,7 +295,22 @@ public sealed class ReaderSession
 
     private void Repaginate(string raw)
     {
-        _sanitized = TextSanitizer.Sanitize(raw, _sanitizerOptions);
+        // 清洗 + 断行是这一步的全部成本，而它们只跟「原始文本 / 清洗选项 / 宽度 / 度量」有关，
+        // 跟高度、页眉行数、段间距都无关——竖向缩放时只有高度在变，所以这里直接命中。
+        if (_breakCache is not { } cache ||
+            !ReferenceEquals(cache.Raw, raw) ||
+            cache.Options != _sanitizerOptions ||
+            cache.Width != _box.Width ||
+            !ReferenceEquals(cache.Measurer, _measurer))
+        {
+            var sanitized = TextSanitizer.Sanitize(raw, _sanitizerOptions);
+            var broken = new Paginator(_measurer).BreakIntoLines(sanitized.Display, _box.Width);
+            cache = new BreakCache(raw, _sanitizerOptions, _box.Width, _measurer, sanitized, broken);
+            _breakCache = cache;
+        }
+
+        _sanitized = cache.Sanitized;
+        _lines = cache.Lines;
         _chapterRawLength = raw.Length;
 
         if (ChapterRawOffset > raw.Length)
@@ -290,8 +325,8 @@ public sealed class ReaderSession
         // 配置里是"倍行高"，分页内部按高度算，所以在这里换算一次。
         // 只有这一处换算——渲染那边用同一个式子，两边不会各算各的。
         var paragraphSpacing = (ParagraphSpacingSource?.Invoke() ?? 0) * _measurer.LineHeight;
-        Pages = paginator.Paginate(_sanitized.Display, _box, headingLines, paragraphSpacing);
-        _lines = paginator.BreakIntoLines(_sanitized.Display, _box.Width);
+        // 切页只用已经断好的行，不再自己断一次（以前同一份文本、同一个宽度断了两遍）。
+        Pages = paginator.Paginate(cache.Lines, cache.Sanitized.Display, _box, headingLines, paragraphSpacing);
 
         var displayOffset = _sanitized.ToDisplay(ChapterRawOffset);
         PageIndex = Paginator.PageIndexForOffset(Pages, displayOffset);
