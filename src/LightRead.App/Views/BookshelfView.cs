@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -5,10 +6,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LightRead.App.Services;
 using LightRead.Core.Legado;
+using LightRead.Core.Sources;
 
 namespace LightRead.App.Views;
 
-/// <summary>书架页：只读地列出服务端书架，按书名或作者本地过滤，点一本就开始读。</summary>
+/// <summary>书架页：列出 web 书架与本地书，按书名或作者本地过滤，点一本就开始读。</summary>
 internal sealed class BookshelfView : Grid
 {
     // 这几个是调色板里的共享画刷实例：换主题时它们自己变色，这里不用管。
@@ -24,9 +26,14 @@ internal sealed class BookshelfView : Grid
     private readonly TextBlock _status = new();
     private readonly StackPanel _rows = new();
 
-    private IReadOnlyList<Book> _books = [];
+    private IReadOnlyList<ShelfEntry> _books = [];
     private bool _loading;
     private readonly Button _refresh = new();
+    private readonly Button _import = new();
+
+    private readonly StackPanel _tabs = new();
+    private readonly Dictionary<ShelfFilter, Button> _tabButtons = [];
+    private ShelfFilter _filter = ShelfFilter.All;
     private readonly Button _goToSettings = new();
 
     public BookshelfView(AppHost host, ManagePalette palette)
@@ -70,14 +77,31 @@ internal sealed class BookshelfView : Grid
         var searchLayer = new Grid();
         searchLayer.Children.Add(_search);
         searchLayer.Children.Add(_placeholder);
-        SetColumn(searchLayer, 0);
-        header.Children.Add(searchLayer);
+        // 搜索框下面挂一行来源标签。只有一类书源时整行收起来——没有可筛的东西。
+        var searchColumn = new StackPanel();
+        searchColumn.Children.Add(searchLayer);
+        searchColumn.Children.Add(BuildFilterTabs());
+        SetColumn(searchColumn, 0);
+        header.Children.Add(searchColumn);
 
         _refresh.Content = "刷新";
         _refresh.Margin = new Thickness(6, 0, 0, 0);
         _refresh.Click += (_, _) => _ = RefreshAsync();
-        SetColumn(_refresh, 1);
-        header.Children.Add(_refresh);
+
+        _import.Content = "导入";
+        _import.Margin = new Thickness(6, 0, 0, 0);
+        _import.Click += (_, _) => _ = ImportAsync();
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(_import);
+        actions.Children.Add(_refresh);
+        SetColumn(actions, 1);
+        header.Children.Add(actions);
+
+        // 拖文件到书架页就能导入，和「导入」按钮走同一条路。
+        AllowDrop = true;
+        DragOver += OnDragOver;
+        Drop += OnDrop;
 
         SetRow(header, 0);
         Children.Add(header);
@@ -109,19 +133,10 @@ internal sealed class BookshelfView : Grid
             return;
         }
 
-        // 没填地址就别去请求了——那只会换回一条"还没有设置 web 地址"的错误，
-        // 不如直接告诉人去哪儿填，并给一个跳过去的按钮。
-        if (string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress))
-        {
-            _books = [];
-            _rows.Children.Clear();
-            _status.Text = "尚未配置服务端地址。";
-            _search.IsEnabled = false;
-            _refresh.Visibility = Visibility.Collapsed;
-            _goToSettings.Visibility = Visibility.Visible;
-
-            return;
-        }
+        // 没有服务端地址也能用：本地书照常列出来。地址空着只是少了一路书源，
+        // 不该让整页变成一句错误。所以这里不再提前返回，只把「去哪儿填」提示出来。
+        var hasServer = !string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress);
+        _goToSettings.Visibility = hasServer ? Visibility.Collapsed : Visibility.Visible;
 
         _search.IsEnabled = true;
         _refresh.Visibility = Visibility.Visible;
@@ -131,7 +146,7 @@ internal sealed class BookshelfView : Grid
         try
         {
             _status.Text = "正在读取书架……";
-            var result = await _host.FetchBookshelfAsync();
+            var result = await _host.FetchShelfAsync();
 
             if (!result.IsSuccess || result.Value is null)
             {
@@ -151,7 +166,11 @@ internal sealed class BookshelfView : Grid
             // 空书架那句要留——否则整页空白，看不出是"没有书"还是"没加载"。
             // 空着就把整行收起来。原来只清文字、行还在，它自己的 margin
             // 加上表头的下边距，就在搜索框和卡片之间留出一道空隙。
-            _status.Text = _books.Count == 0 ? "服务端书架上还没有书" : string.Empty;
+            _status.Text = _books.Count > 0
+                ? (hasServer ? string.Empty : "尚未配置服务端地址，只显示本地书。")
+                : (hasServer
+                    ? "书架还是空的。点「导入」加本地书，或换个服务端地址。"
+                    : "还没有书。导入本地书，或到设置里填服务端地址。");
             _status.Visibility = string.IsNullOrEmpty(_status.Text)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -167,12 +186,8 @@ internal sealed class BookshelfView : Grid
     private void RenderRows()
     {
         _rows.Children.Clear();
-        var keyword = _search.Text.Trim();
-        var visible = keyword.Length == 0
-            ? _books
-            : _books.Where(b =>
-                b.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
-                b.Author.Contains(keyword, StringComparison.OrdinalIgnoreCase)).ToList();
+        UpdateTabs();
+        var visible = ShelfQuery.Apply(_books, _filter, _search.Text);
 
         if (visible.Count == 0)
         {
@@ -180,14 +195,16 @@ internal sealed class BookshelfView : Grid
             return;
         }
 
-        foreach (var book in visible)
+        foreach (var entry in visible)
         {
-            _rows.Children.Add(BuildRow(book));
+            _rows.Children.Add(BuildRow(entry));
         }
     }
 
-    private UIElement BuildRow(Book book)
+    private UIElement BuildRow(ShelfEntry entry)
     {
+        var book = entry.Book;
+
         // 做成卡片：有底色、细描边、圆角（按钮模板自带）、行间留白。
         // 之前是一排紧贴的无底色按钮，整页看起来就是一大片挤在一起的文字。
         var row = new Button
@@ -203,6 +220,7 @@ internal sealed class BookshelfView : Grid
         var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var cover = new Border
         {
@@ -224,13 +242,23 @@ internal sealed class BookshelfView : Grid
         layout.Children.Add(cover);
 
         var info = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        info.Children.Add(new TextBlock
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+        titleRow.Children.Add(new TextBlock
         {
             Text = book.Name,
             Foreground = Text,
             FontSize = 15,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = entry.Kind == BookSourceKind.Local ? "本地" : "web",
+            Foreground = Dim,
+            FontSize = 11,
+            Margin = new Thickness(6, 3, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        info.Children.Add(titleRow);
         info.Children.Add(new TextBlock
         {
             Text = book.Author,
@@ -258,9 +286,201 @@ internal sealed class BookshelfView : Grid
         SetColumn(info, 1);
         layout.Children.Add(info);
 
+        if (entry.Kind == BookSourceKind.Local)
+        {
+            var remove = new Button
+            {
+                Content = "移除",
+                Foreground = Dim,
+                BorderBrush = _border,
+                BorderThickness = new Thickness(1),
+                Background = Brushes.Transparent,
+                Padding = new Thickness(8, 3, 8, 3),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            remove.Click += (_, e) =>
+            {
+                // 别让这次点击继续冒泡到整行——那样会顺手把这本书打开。
+                e.Handled = true;
+                _ = RemoveAsync(entry.Book);
+            };
+
+            SetColumn(remove, 2);
+            layout.Children.Add(remove);
+        }
+
         row.Content = layout;
-        row.Click += (_, _) => _ = _host.OpenBookAsync(book);
+        row.Click += (_, _) => _ = _host.OpenBookAsync(entry);
         return row;
+    }
+
+    private async Task ImportAsync()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "导入本地书",
+            Filter = "文本与电子书|*.txt;*.epub|所有文件|*.*",
+            Multiselect = true,
+        };
+
+        if (dialog.ShowDialog() != true || dialog.FileNames.Length == 0)
+        {
+            return;
+        }
+
+        await ImportPathsAsync(dialog.FileNames);
+    }
+
+    /// <summary>「全部 / web / 本地」。两类书源都在时才显示。</summary>
+    private StackPanel BuildFilterTabs()
+    {
+        _tabs.Orientation = Orientation.Horizontal;
+        _tabs.Margin = new Thickness(0, 6, 0, 0);
+        _tabs.Visibility = Visibility.Collapsed;
+
+        AddTab("全部", ShelfFilter.All);
+        AddTab("web", ShelfFilter.Web);
+        AddTab("本地", ShelfFilter.Local);
+
+        return _tabs;
+    }
+
+    private void AddTab(string text, ShelfFilter filter)
+    {
+        var button = new Button
+        {
+            Content = text,
+            Padding = new Thickness(12, 3, 12, 3),
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+
+        button.Click += (_, _) =>
+        {
+            _filter = filter;
+            RenderRows();
+        };
+
+        _tabButtons[filter] = button;
+        _tabs.Children.Add(button);
+    }
+
+    /// <summary>
+    /// 标签条的显隐与高亮。只有一类书源时顺手把过滤收回「全部」——
+    /// 否则服务端一断，还停在「本地」标签上的人会看到一个莫名其妙的空书架。
+    /// </summary>
+    private void UpdateTabs()
+    {
+        var show = ShelfQuery.HasBothKinds(_books);
+        if (!show)
+        {
+            _filter = ShelfFilter.All;
+        }
+
+        _tabs.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var (filter, button) in _tabButtons)
+        {
+            var selected = filter == _filter;
+            button.Background = selected ? _surface : Brushes.Transparent;
+            button.BorderBrush = selected ? _border : Brushes.Transparent;
+            button.Foreground = selected ? Text : Dim;
+        }
+    }
+
+    /// <summary>
+    /// 移除一本本地书。**只删书库里那份拷贝**——原始文件从头到尾没被程序写过；
+    /// 这一点要写在确认框里，否则没人敢点。
+    /// </summary>
+    private async Task RemoveAsync(Book book)
+    {
+        var answer = MessageBox.Show(
+            Window.GetWindow(this),
+            $"从书库移除《{book.Name}》？" + Environment.NewLine + Environment.NewLine +
+            "只删除书库中的拷贝，原始文件不受影响。",
+            "移除本地书",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+
+        if (answer != MessageBoxResult.OK)
+        {
+            return;
+        }
+
+        _host.RemoveLocalBook(book.BookUrl);
+        await RefreshAsync();
+    }
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        e.Handled = true;
+
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0)
+        {
+            return;
+        }
+
+        _ = ImportPathsAsync(paths);
+    }
+
+    /// <summary>导入的共用入口：文件选择器与拖拽走同一条路，结果也照同一套报。</summary>
+    private async Task ImportPathsAsync(IReadOnlyList<string> paths)
+    {
+        _status.Visibility = Visibility.Visible;
+        _status.Text = "正在导入……";
+
+        var outcome = await _host.ImportLocalBooksAsync(paths);
+
+        ReportImportOutcome(outcome);
+        await RefreshAsync();
+    }
+
+    /// <summary>
+    /// 逐条报。已经存在的不算失败，格式不支持也不是出错——三种结果要分得开，
+    /// 否则「已存在」会被说成「没进来」。
+    /// </summary>
+    private void ReportImportOutcome(ImportOutcome outcome)
+    {
+        var imported = outcome.Results.Count(r => r.Status == ImportStatus.Imported);
+        var present = outcome.Results.Count(r => r.Status == ImportStatus.AlreadyPresent);
+        var problems = outcome.Results
+            .Where(r => r.Status is ImportStatus.Failed or ImportStatus.Rejected)
+            .ToList();
+
+        var parts = new List<string>();
+        if (imported > 0)
+        {
+            parts.Add($"已导入 {imported} 本");
+        }
+
+        if (present > 0)
+        {
+            parts.Add($"{present} 本已存在");
+        }
+
+        if (problems.Count > 0)
+        {
+            parts.Add($"{problems.Count} 本没进来：" +
+                string.Join("；", problems.Select(f => $"{f.Title}（{f.Message}）")));
+        }
+
+        var noted = outcome.Results.Count(r => r.Note.Length > 0);
+        if (noted > 0)
+        {
+            parts.Add($"{noted} 本没识别到章节，已按固定长度切分");
+        }
+
+        _status.Visibility = Visibility.Visible;
+        _status.Text = string.Join("，", parts);
     }
 
     private async Task LoadCoversAsync()

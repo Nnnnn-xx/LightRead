@@ -6,11 +6,15 @@ using System.Windows.Media;
 using LightRead.App.Interop;
 using LightRead.App.Services;
 using LightRead.Core.Config;
+using LightRead.Core.Rules;
 
 namespace LightRead.App.Views;
 
 /// <summary>目录里的一行。放在顶层是因为它要参与数据绑定，绑定要求属性公开可见。</summary>
 internal sealed record ChapterRow(int Index, string Title, bool IsCurrent);
+
+/// <summary>目录规则弹层里的一行。</summary>
+internal sealed record RuleRow(long? Id, string Text, bool IsCurrent);
 
 /// <summary>
 /// 目录层：覆盖整个阅读窗的章节列表，从右键菜单进入。
@@ -41,6 +45,22 @@ internal sealed class ChapterListOverlay : Grid
         </DataTemplate>
         """;
 
+    private const string RuleTemplateSource = """
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <Border x:Name="Row" Background="Transparent" Padding="6,5">
+            <TextBlock Text="{Binding Text}"
+                       Foreground="__FG__"
+                       TextWrapping="Wrap" />
+          </Border>
+          <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IsCurrent}" Value="True">
+              <Setter TargetName="Row" Property="Background" Value="__CURRENT__" />
+            </DataTrigger>
+          </DataTemplate.Triggers>
+        </DataTemplate>
+        """;
+
     private readonly AppHost _host;
     private readonly Action _onClose;
     private readonly TextBox _search = new();
@@ -48,6 +68,10 @@ internal sealed class ChapterListOverlay : Grid
     private readonly ListBox _list = new();
     private readonly Button _close = new();
     private readonly Button _locate = new();
+    private readonly Button _rule = new();
+
+    private Grid? _ruleLayer;
+    private ResourceDictionary? _controls;
 
     private readonly SolidColorBrush _background = new();
     private readonly SolidColorBrush _foreground = new();
@@ -118,13 +142,23 @@ internal sealed class ChapterListOverlay : Grid
         SetColumn(_search, 0);
         header.Children.Add(_search);
 
+        _rule.Content = "目录规则";
+        _rule.Padding = new Thickness(10, 3, 10, 3);
+        _rule.Margin = new Thickness(6, 0, 0, 0);
+        _rule.BorderThickness = new Thickness(1);
+        _rule.Visibility = Visibility.Collapsed;
+        _rule.Click += (_, _) => ShowRulePicker();
+
         _close.Content = "返回";
         _close.Padding = new Thickness(10, 3, 10, 3);
         _close.Margin = new Thickness(6, 0, 0, 0);
         _close.BorderThickness = new Thickness(1);
         _close.Click += (_, _) => _onClose();
-        SetColumn(_close, 1);
-        header.Children.Add(_close);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        actions.Children.Add(_rule);
+        actions.Children.Add(_close);
+        SetColumn(actions, 1);
+        header.Children.Add(actions);
 
         SetRow(header, 0);
         Children.Add(header);
@@ -170,6 +204,7 @@ internal sealed class ChapterListOverlay : Grid
         _search.Foreground = _foreground;
         _search.CaretBrush = _foreground;
         _close.Foreground = _foreground;
+        _rule.Foreground = _foreground;
         ApplyControlTemplates();
         _status.Foreground = _dim;
         _list.Foreground = _foreground;
@@ -194,7 +229,10 @@ internal sealed class ChapterListOverlay : Grid
             .Select((chapter, index) => new ChapterRow(index, chapter.Title, index == current))
             .ToList();
 
-        _status.Text = $"共 {catalog.Count} 章 · 当前第 {current + 1} 章";
+        _rule.Visibility = _host.CanChangeTocRule ? Visibility.Visible : Visibility.Collapsed;
+        _status.Text = _host.CanChangeTocRule
+            ? $"共 {catalog.Count} 章 · 当前第 {current + 1} 章 · 目录规则：{DescribeRule()}"
+            : $"共 {catalog.Count} 章 · 当前第 {current + 1} 章";
         ApplyFilter();
     }
 
@@ -260,10 +298,141 @@ internal sealed class ChapterListOverlay : Grid
                 .Replace("__HOVER__", ScreenColor.ToHex(_hover.Color))
                 .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
 
+        _controls = dictionary;
         _search.Template = (ControlTemplate)dictionary["SearchBox"];
         _close.Template = (ControlTemplate)dictionary["FlatButton"];
         _locate.Template = (ControlTemplate)dictionary["FlatButton"];
+        _rule.Template = (ControlTemplate)dictionary["FlatButton"];
     }
+
+    /// <summary>当前用的目录规则：说清是自动挑的还是手挑的。</summary>
+    private string DescribeRule() =>
+        _host.CurrentTocRuleName is { Length: > 0 } name
+            ? (_host.CurrentTocRuleChoice is null ? $"{name}（自动）" : $"{name}（手动）")
+            : "没识别到章节，按固定长度切分";
+
+    /// <summary>
+    /// 规则弹层：「自动挑选」加全部内置规则，点一条就换过去。
+    /// 换完目录立即重切，阅读位置按全书偏移迁过去。
+    /// </summary>
+    private void ShowRulePicker()
+    {
+        RemoveRuleLayer();
+
+        var title = new TextBlock
+        {
+            Text = "目录规则",
+            Foreground = _foreground,
+            FontSize = 14,
+            Margin = new Thickness(2, 0, 0, 6),
+        };
+
+        var hint = new TextBlock
+        {
+            Text = "自动挑选会从「已启用」的规则里挑最合适的一条。换一条之后目录立即重切，阅读位置按全书偏移迁过去。",
+            Foreground = _dim,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(2, 0, 2, 8),
+        };
+
+        var list = new ListBox
+        {
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = _foreground,
+            ItemTemplate = BuildRuleTemplate(),
+            ItemsSource = BuildRuleRows(),
+        };
+
+        list.SelectionChanged += (_, _) =>
+        {
+            if (list.SelectedItem is RuleRow row)
+            {
+                list.SelectedItem = null;
+                _ = ChooseRuleAsync(row.Id);
+            }
+        };
+
+        var cancel = new Button
+        {
+            Content = "取消",
+            Foreground = _foreground,
+            Padding = new Thickness(10, 3, 10, 3),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 8, 0, 0),
+            Template = _controls?["FlatButton"] as ControlTemplate,
+        };
+
+        cancel.Click += (_, _) => RemoveRuleLayer();
+
+        var panel = new Grid { Margin = new Thickness(12) };
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        SetRow(title, 0);
+        SetRow(hint, 1);
+        SetRow(list, 2);
+        SetRow(cancel, 3);
+        panel.Children.Add(title);
+        panel.Children.Add(hint);
+        panel.Children.Add(list);
+        panel.Children.Add(cancel);
+
+        _ruleLayer = new Grid { Background = _background };
+        SetRowSpan(_ruleLayer, 3);
+        _ruleLayer.Children.Add(panel);
+        Children.Add(_ruleLayer);
+    }
+
+    /// <summary>「自动挑选」在最前，其余按内置顺序；当前生效的那条标出来。</summary>
+    private IReadOnlyList<RuleRow> BuildRuleRows()
+    {
+        var choice = _host.CurrentTocRuleChoice;
+
+        var rows = new List<RuleRow>
+        {
+            new(null, "自动挑选", choice is null),
+        };
+
+        rows.AddRange(TxtTocRuleSet.BuiltInRules
+            .Where(rule => rule.HasPattern)
+            .Select(rule => new RuleRow(
+                rule.Id,
+                rule.Example is { Length: > 0 } example ? $"{rule.Name}　·　{example}" : rule.Name,
+                choice == rule.Id)));
+
+        return rows;
+    }
+
+    private async Task ChooseRuleAsync(long? ruleId)
+    {
+        var migrated = await _host.ChangeCurrentTocRuleAsync(ruleId);
+
+        RemoveRuleLayer();
+        Refresh();
+
+        if (!migrated)
+        {
+            _status.Text = "换了目录规则之后原来的位置找不回来了，已经从第 1 章开始";
+        }
+    }
+
+    private void RemoveRuleLayer()
+    {
+        if (_ruleLayer is not null)
+        {
+            Children.Remove(_ruleLayer);
+            _ruleLayer = null;
+        }
+    }
+
+    private DataTemplate BuildRuleTemplate() => (DataTemplate)XamlReader.Parse(
+        RuleTemplateSource
+            .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
+            .Replace("__CURRENT__", ScreenColor.ToHex(_current.Color)));
 
     private DataTemplate BuildTemplate() => (DataTemplate)XamlReader.Parse(
         TemplateSource

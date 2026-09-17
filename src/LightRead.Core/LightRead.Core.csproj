@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 内置目录规则当数据随程序集走，好跟参考实现逐条对照。 -->
+    <EmbeddedResource Include="Rules\TxtTocRules.json" />
+  </ItemGroup>
+
 </Project>

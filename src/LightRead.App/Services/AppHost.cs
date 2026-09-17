@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Media;
@@ -9,12 +10,14 @@ using LightRead.Core.Config;
 using LightRead.Core.Legado;
 using LightRead.Core.Progress;
 using LightRead.Core.Reading;
+using LightRead.Core.Rules;
+using LightRead.Core.Sources;
 using LightRead.Core.Text;
 
 namespace LightRead.App.Services;
 
 /// <summary>
-/// 组装根：把配置、Legado 客户端、阅读会话、全局输入和两个窗口接在一起。
+/// 组装根：把配置、书源、阅读会话、全局输入和两个窗口接在一起。
 /// 所有跨模块的取舍都在这里，窗口本身尽量只负责显示。
 /// </summary>
 internal sealed class AppHost : IDisposable
@@ -27,6 +30,8 @@ internal sealed class AppHost : IDisposable
     private AppConfig _config;
     private HttpClient _http;
     private LegadoClient _client;
+    private IBookSource _webSource;
+    private LocalBookSource _localSource;
     private ReaderSession _session;
 
     private HotkeyManager? _hotkeys;
@@ -62,7 +67,13 @@ internal sealed class AppHost : IDisposable
         _config = _store.Load();
         _http = BuildHttpClient(_config.Behavior.ServerAddress);
         _client = new LegadoClient(_http);
-        _session = new ReaderSession(_client, CreateMeasurer());
+        _webSource = new LegadoBookSource(_client);
+        _localSource = new LocalBookSource(
+            DefaultLibraryRoot(),
+            _config.Behavior.TocRuleChoices,
+            _config.Behavior.TocRuleEnableOverrides,
+            _config.Behavior.FallbackChunkChars);
+        _session = new ReaderSession(_webSource, CreateMeasurer());
         _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
@@ -115,16 +126,11 @@ internal sealed class AppHost : IDisposable
 
         _visibility = new AutoHideStateMachine();
 
-        if (string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+        if (_config.Behavior.LastBookUrl is null)
         {
-            // 还没填 web 地址：先开设置页让人把地址填上。阅读窗不出现。
-            _visibility.ForceHide();
-            SyncVisibility();
-            OpenManage(ManagePage.Settings);
-        }
-        else if (_config.Behavior.LastBookUrl is null)
-        {
-            // 第一次运行：只开管理窗到书架页，阅读窗不出现。
+            // 还没读过书：开管理窗到书架页。没有服务端地址也走这里——
+            // 本地书是另一条路，地址空着不该把人挡在设置页外面。
+            // 书架的空状态会把「导入本地书」和「设置服务端地址」两条路一起摆出来。
             _visibility.ForceHide();
             SyncVisibility();
             OpenManage(ManagePage.Bookshelf);
@@ -357,7 +363,14 @@ internal sealed class AppHost : IDisposable
         _http.Dispose();
         _http = BuildHttpClient(normalized);
         _client = new LegadoClient(_http);
-        _session = new ReaderSession(_client, CreateMeasurer());
+        _webSource = new LegadoBookSource(_client);
+
+        // 会话不重建：重建会把正在读的书关掉，而本地书根本不走 HTTP，
+        // 换个服务端地址不该影响它。只有正在读 web 书时才把会话接到新客户端上。
+        if (!IsLocalBook(_session.CurrentBook))
+        {
+            _session.UseSource(_webSource);
+        }
 
         // 换了地址就等于换了一个书库：书架要重读，上次那本也要重新接上。
         _ = _manage?.RefreshBookshelfAsync();
@@ -862,7 +875,7 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        var shelf = await _client.GetBookshelfAsync();
+        var shelf = await FetchShelfAsync();
         if (!shelf.IsSuccess || shelf.Value is null)
         {
             _lastError = shelf.ErrorMessage;
@@ -870,29 +883,40 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        var book = shelf.Value.FirstOrDefault(b => b.BookUrl == target);
-        if (book is null)
+        var entry = shelf.Value.FirstOrDefault(e => e.Book.BookUrl == target);
+        if (entry is null)
         {
             _lastError = "上次读的那本书已经不在书架上了";
             OpenManage(ManagePage.Bookshelf);
             return;
         }
 
-        await OpenBookAsync(book);
+        await OpenBookAsync(entry);
     }
 
-    public async Task OpenBookAsync(Book book)
+    public async Task OpenBookAsync(ShelfEntry entry)
     {
-        var anchor = _config.Behavior.Positions.TryGetValue(book.BookUrl, out var saved)
+        var anchor = _config.Behavior.Positions.TryGetValue(entry.Book.BookUrl, out var saved)
             ? saved
-            : new ReadingAnchor(book.DurChapterIndex, book.DurChapterPos);
+            : new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos);
+
+        await OpenBookAsync(entry, anchor);
+    }
+
+    /// <summary>打开这本书并落在指定的锚点上——换目录规则之后用它落到迁移后的位置。</summary>
+    public async Task OpenBookAsync(ShelfEntry entry, ReadingAnchor anchor)
+    {
+        var book = entry.Book;
+
+        // 本地书与 web 书各由一个书源提供，打开前先切过去。
+        _session.UseSource(entry.Kind == BookSourceKind.Local ? _localSource : _webSource);
 
         // 先按当前窗口尺寸排一次，再把阅读窗叫出来。
         var outcome = await _session.OpenAsync(book, anchor, CurrentPageBox(), CurrentSanitizerOptions());
         if (!outcome.IsSuccess)
         {
             _lastError = outcome.ErrorMessage;
-            _lastFailedAction = () => OpenBookAsync(book);
+            _lastFailedAction = () => OpenBookAsync(entry);
             _reading?.ShowMessage(_lastError);
             return;
         }
@@ -908,6 +932,40 @@ internal sealed class AppHost : IDisposable
         _reading?.MaybeShowOnboarding();
     }
 
+    /// <summary>
+    /// 换这本书的目录规则。按全书绝对偏移把阅读位置迁到新章节表上——
+    /// 迁不动就回到第 1 章并说明，不假装保住了位置。
+    /// </summary>
+    public async Task<bool> ChangeTocRuleAsync(ShelfEntry entry, long? ruleId)
+    {
+        var book = entry.Book;
+        var before = _localSource.Chapters(book.BookUrl);
+
+        _localSource.SetTocRule(book.BookUrl, ruleId);
+
+        // 规则指定要落盘：不落盘的话用户手挑的规则一重启就没了。
+        UpdateBehavior(_config.Behavior with
+        {
+            TocRuleChoices = new Dictionary<string, long>(_localSource.TocRuleChoices, StringComparer.Ordinal),
+        });
+
+        var after = _localSource.Chapters(book.BookUrl);
+        var anchor = _config.Behavior.Positions.TryGetValue(book.BookUrl, out var saved)
+            ? saved
+            : _session.Anchor;
+        var migrated = ReadingPositionMigration.Migrate(before, after, anchor);
+
+        await OpenBookAsync(entry, migrated ?? ReadingAnchor.Start);
+
+        if (migrated is null)
+        {
+            _lastError = "换了目录规则之后原来的位置找不回来了，已经从第 1 章开始";
+            _reading?.ShowMessage(_lastError);
+            return false;
+        }
+
+        return true;
+    }
     public Task NextPageAsync() => NavigateAsync(() => _session.NextPageAsync());
 
     public Task PreviousPageAsync() => NavigateAsync(() => _session.PreviousPageAsync());
@@ -994,8 +1052,16 @@ internal sealed class AppHost : IDisposable
 
         try
         {
+            // 本地书一次网络都不该发：它的进度只落在本机配置的 Positions 里（PersistAnchor 负责）。
+            // 这是「本地书全程不触碰网络」那条不变量；漏了这一步，读本地书会拿书名去服务端匹配，
+            // 甚至把进度写到同名的另一本书上。
+            if (_localSource.Contains(book.BookUrl))
+            {
+                return;
+            }
+
             // 服务端按书名加作者匹配书籍；同名同作者会写串，这里只记日志不打扰用户。
-            await _client.SaveProgressAsync(new BookProgress(
+            await _webSource.SaveProgressAsync(new BookProgress(
                 book.Name,
                 book.Author,
                 anchor.ChapterIndex,
@@ -1023,12 +1089,184 @@ internal sealed class AppHost : IDisposable
 
     // ---- 给管理窗用的取数口子 ----
 
-    public Task<LegadoResult<IReadOnlyList<Book>>> FetchBookshelfAsync() => _client.GetBookshelfAsync();
+    /// <summary>
+    /// 书架：web 书架与本地书合并。web 那边读不到不算失败——本地书还在，只是服务端
+    /// 暂时没开；两边都空而 web 又报错时，才把错误交给界面。
+    /// </summary>
+    public async Task<LegadoResult<IReadOnlyList<ShelfEntry>>> FetchShelfAsync()
+    {
+        var entries = new List<ShelfEntry>();
+        string? webError = null;
 
-    public Task<LegadoResult<byte[]>> FetchCoverAsync(string coverUrl) => _client.GetCoverAsync(coverUrl);
+        var local = await _localSource.GetBookshelfAsync();
+        if (local.IsSuccess && local.Value is not null)
+        {
+            foreach (var book in local.Value)
+            {
+                entries.Add(new ShelfEntry(await WithLocalProgressAsync(book), BookSourceKind.Local));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+        {
+            var web = await _webSource.GetBookshelfAsync();
+            if (web.IsSuccess && web.Value is not null)
+            {
+                entries.AddRange(web.Value.Select(b => new ShelfEntry(b, BookSourceKind.Web)));
+            }
+            else
+            {
+                webError = web.ErrorMessage;
+            }
+        }
+
+        if (entries.Count == 0 && webError is not null)
+        {
+            return LegadoResult<IReadOnlyList<ShelfEntry>>.Fail(webError);
+        }
+
+        return LegadoResult<IReadOnlyList<ShelfEntry>>.Ok(entries);
+    }
+
+    /// <summary>
+    /// 本地书的进度存在本机配置里，不在书籍模型上。书架那行要显示「读到第几章」，
+    /// 所以打开书架时把它填回去。
+    /// </summary>
+    private async Task<Book> WithLocalProgressAsync(Book book)
+    {
+        if (!_config.Behavior.Positions.TryGetValue(book.BookUrl, out var anchor))
+        {
+            return book;
+        }
+
+        var title = string.Empty;
+        var chapters = await _localSource.GetChapterListAsync(book.BookUrl);
+        if (chapters.IsSuccess && chapters.Value is { } list &&
+            anchor.ChapterIndex >= 0 && anchor.ChapterIndex < list.Count)
+        {
+            title = list[anchor.ChapterIndex].Title;
+        }
+
+        return book with
+        {
+            DurChapterIndex = anchor.ChapterIndex,
+            DurChapterPos = anchor.ChapterPos,
+            DurChapterTitle = title,
+        };
+    }
+
+    public Task<LegadoResult<byte[]>> FetchCoverAsync(string coverUrl) =>
+        SourceFor(coverUrl).GetCoverAsync(coverUrl);
 
     public Task<LegadoResult<IReadOnlyList<Chapter>>> FetchChaptersAsync(string bookUrl) =>
-        _client.GetChapterListAsync(bookUrl);
+        SourceFor(bookUrl).GetChapterListAsync(bookUrl);
+
+    /// <summary>
+    /// 按书籍地址挑书源。本地书库认得的地址归本地，其余归 web——
+    /// 封面与目录这两条路都从这里走，免得把书库里那本拿去问服务端。
+    /// </summary>
+    private IBookSource SourceFor(string bookUrl) =>
+        _localSource.Contains(bookUrl) ? _localSource : _webSource;
+
+    /// <summary>导入本地书。逐条给结果，界面照着报成功与失败。</summary>
+    public Task<ImportOutcome> ImportLocalBooksAsync(
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default) =>
+        _localSource.ImportAsync(paths, cancellationToken);
+
+    /// <summary>移除一本本地书。只删书库里那份拷贝——源文件从来没被程序写过。</summary>
+    /// <summary>
+    /// 移除一本本地书：删掉书库里那份拷贝与记录，并清掉它的阅读位置与规则指定。
+    /// 原始文件从头到尾没被程序写过，所以它不受影响。
+    /// </summary>
+    public bool RemoveLocalBook(string key)
+    {
+        if (!_localSource.Remove(key))
+        {
+            return false;
+        }
+
+        // 位置与规则指定都按书籍地址记，书没了就该一起清掉——留着就是指向空书的孤儿记录。
+        var positions = new Dictionary<string, ReadingAnchor>(_config.Behavior.Positions, StringComparer.Ordinal);
+        positions.Remove(key);
+
+        var choices = new Dictionary<string, long>(_config.Behavior.TocRuleChoices, StringComparer.Ordinal);
+        choices.Remove(key);
+
+        UpdateBehavior(_config.Behavior with
+        {
+            Positions = positions,
+            TocRuleChoices = choices,
+            LastBookUrl = _config.Behavior.LastBookUrl == key ? null : _config.Behavior.LastBookUrl,
+        });
+
+        if (_session.CurrentBook?.BookUrl == key)
+        {
+            // 正在读的就是这本：会话放掉、阅读窗收起、回到书架。
+            _session.Close();
+            _visibility.ForceHide();
+            SyncVisibility();
+            OpenManage(ManagePage.Bookshelf);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 当前这本书能不能换目录规则。只有书库里的 txt 可以——
+    /// epub 的目录来自它自己的 nav，web 书根本没有「规则」这回事。
+    /// </summary>
+    public bool CanChangeTocRule =>
+        _session.CurrentBook is { } book && _localSource.FormatOf(book.BookUrl) == "txt";
+
+    /// <summary>当前生效的目录规则名；空串表示退回了固定长度切分。</summary>
+    public string CurrentTocRuleName =>
+        _session.CurrentBook is { } book ? _localSource.TocRuleName(book.BookUrl) : string.Empty;
+
+    /// <summary>手挑的规则号；null 表示交回自动挑选。</summary>
+    public long? CurrentTocRuleChoice =>
+        _session.CurrentBook is { } book ? _localSource.TocRuleChoice(book.BookUrl) : null;
+
+    /// <summary>换当前这本书的目录规则。返回 false 表示位置没能迁移（已经回到第 1 章）。</summary>
+    public Task<bool> ChangeCurrentTocRuleAsync(long? ruleId) =>
+        _session.CurrentBook is { } book
+            ? ChangeTocRuleAsync(new ShelfEntry(book, BookSourceKind.Local), ruleId)
+            : Task.FromResult(false);
+
+    /// <summary>内置目录规则（出厂那一份），设置页照它列。</summary>
+    public static IReadOnlyList<TxtTocRule> BuiltInTocRules => TxtTocRuleSet.BuiltInRules;
+
+    /// <summary>这条规则当前启用没有（出厂状态叠上用户改过的那些）。</summary>
+    public bool IsTocRuleEnabled(long ruleId) => _localSource.IsTocRuleEnabled(ruleId);
+
+    /// <summary>
+    /// 启用/停用一条内置目录规则。停用的规则不再参与自动挑选（手动指定不受影响）。
+    /// 正在读的本地 txt 会立刻按新的候选池重挑一次，不让改动等到下次打开才生效。
+    /// </summary>
+    public async Task SetTocRuleEnabledAsync(long ruleId, bool enable)
+    {
+        if (!_localSource.SetTocRuleEnable(ruleId, enable))
+        {
+            return;
+        }
+
+        UpdateBehavior(_config.Behavior with
+        {
+            TocRuleEnableOverrides = new Dictionary<long, bool>(_localSource.TocRuleEnableOverrides),
+        });
+
+        if (CanChangeTocRule && _session.CurrentBook is { } book)
+        {
+            await ChangeTocRuleAsync(new ShelfEntry(book, BookSourceKind.Local), CurrentTocRuleChoice);
+        }
+    }
+
+    /// <summary>书库与 config.json 同处一个目录，整个程序才能拷着走。</summary>
+    private static string DefaultLibraryRoot() =>
+        Path.Combine(Path.GetDirectoryName(Environment.ProcessPath ?? "LightRead.exe") ?? ".", "library");
+
+    /// <summary>手里这本书是不是书库里的。是的话换服务端地址不该动它。</summary>
+    private bool IsLocalBook(Book? book) => book is not null && _localSource.Contains(book.BookUrl);
 
     public async Task<string> TestConnectionAsync()
     {
@@ -1037,7 +1275,7 @@ internal sealed class AppHost : IDisposable
             return LegadoClient.MissingAddress;
         }
 
-        var result = await _client.GetBookshelfAsync();
+        var result = await _webSource.GetBookshelfAsync();
         return result.IsSuccess
             ? $"连上了，书架上有 {result.Value?.Count ?? 0} 本书"
             : $"连不上：{result.ErrorMessage}";
@@ -1061,9 +1299,14 @@ internal sealed class AppHost : IDisposable
 
     private async Task ProbeServerAsync()
     {
+        // 地址是可选配置：空着不叫「连不上」，也没什么可探的——本地书不需要它。
+        if (string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+        {
+            return;
+        }
+
         var message = await TestConnectionAsync();
-        if (message.StartsWith("连不上", StringComparison.Ordinal) ||
-            message.Contains(LegadoClient.MissingAddress, StringComparison.Ordinal))
+        if (message.StartsWith("连不上", StringComparison.Ordinal))
         {
             _manage?.MarkServerUnreachable(message);
         }

@@ -175,7 +175,7 @@ internal sealed class SettingsView : Grid
         }
         else if (string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress))
         {
-            _connectionStatus.Text = "尚未配置服务端地址。";
+            _connectionStatus.Text = "尚未配置服务端地址（可不填：本地书不走网络）。";
         }
 
         _hotkeyBoxes["总开关"].Gesture = _host.Behavior.MasterSwitchHotkey;
@@ -277,6 +277,27 @@ internal sealed class SettingsView : Grid
 
         page.Children.Add(Card(reading));
 
+        var rules = Group("目录规则（本地 txt）");
+        rules.Children.Add(Hint("自动挑选只会从「已启用」的规则里挑。停用一条就等于把它从候选池里拿掉——某条规则老是误判时，这是最直接的补救。"));
+        rules.Children.Add(Hint("本版不提供新增规则、编辑正则或排序。"));
+
+        foreach (var rule in AppHost.BuiltInTocRules.Where(r => r.HasPattern))
+        {
+            var check = new CheckBox();
+            rules.Children.Add(CheckRow(
+                rule.Name,
+                check,
+                () => _host.IsTocRuleEnabled(rule.Id),
+                value => _ = _host.SetTocRuleEnabledAsync(rule.Id, value)));
+
+            if (rule.Example is { Length: > 0 } example)
+            {
+                // 示例里可能带换行，摊平了才不会被挤成两行。
+                rules.Children.Add(Hint($"　例：{example.Replace("\n", " / ")}"));
+            }
+        }
+
+        page.Children.Add(Card(rules));
         var misc = Group("其他");
         var row = Row("操作引导");
         row.Children.Add(Small("重新查看", () =>
@@ -575,7 +596,7 @@ internal sealed class SettingsView : Grid
         row.Children.Add(Small("测试连通性", async () => _connectionStatus.Text = await _host.TestConnectionAsync()));
         group.Children.Add(row);
 
-        group.Children.Add(Hint("Legado Web 服务根地址，例如 http://192.168.1.10:1122"));
+        group.Children.Add(Hint("Legado Web 服务根地址，例如 http://192.168.1.10:1122。可以不填——本地书不走网络。"));
         _connectionStatus.Foreground = Dim;
         _connectionStatus.TextWrapping = TextWrapping.Wrap;
         group.Children.Add(_connectionStatus);

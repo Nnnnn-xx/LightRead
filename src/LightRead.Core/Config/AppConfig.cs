@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LightRead.Core.Library;
 using LightRead.Core.Progress;
 
 namespace LightRead.Core.Config;
@@ -152,6 +153,23 @@ public sealed record BehaviorConfig
 
     /// <summary>按书籍地址记的阅读锚点。</summary>
     public Dictionary<string, ReadingAnchor> Positions { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 按书籍地址记的目录规则指定（规则号）。没记就是「交回自动挑选」——
+    /// 和 <see cref="Positions"/> 一样按书籍地址索引，本地书用它的合成标识当键。
+    /// </summary>
+    public Dictionary<string, long> TocRuleChoices { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 内置目录规则的启停覆盖（规则号 → 是否启用）。没记的规则用出厂状态。
+    /// </summary>
+    public Dictionary<long, bool> TocRuleEnableOverrides { get; init; } = [];
+
+    /// <summary>
+    /// 一条目录规则都没匹配上时，兜底切分每节多少<b>字符</b>（不是字节——按字节切会让同一本书
+    /// 因编码不同而切出相差约 1.5 倍的块）。全局设置，不做每本覆盖。
+    /// </summary>
+    public int FallbackChunkChars { get; init; } = TxtChapterSplitter.DefaultMaxChars;
 }
 
 public sealed record AppConfig

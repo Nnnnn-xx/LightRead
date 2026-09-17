@@ -1,0 +1,548 @@
+using System.Text;
+using LightRead.Core.Legado;
+using LightRead.Core.Sources;
+using Xunit;
+
+namespace LightRead.Core.Tests;
+
+/// <summary>
+/// 接缝本体：书源端口。本地书实现的全部外部行为都从这里观察——
+/// 给它一个真的书库目录和真的 txt 文件，然后取书架、取目录、取正文。
+/// 不碰它内部怎么存、怎么切。
+/// </summary>
+public sealed class LocalBookSourceTests : IDisposable
+{
+    // 「第一章 开始」的 GB18030 字节。写死而不用 Encoding 现算——
+    // 预期值要来自独立的事实。（GB18030 要注册 provider 才能 GetEncoding，
+    // 测试里现算还会把「被测代码是否注册成功」和「解码是否正确」搅在一起。）
+    private static readonly byte[] Gb18030FirstChapter =
+    [
+        0xB5, 0xDA, 0xD2, 0xBB, 0xD5, 0xC2, 0x20, 0xBF, 0xAA, 0xCA, 0xBC,
+    ];
+
+    private readonly string _sandbox = Path.Combine(
+        Path.GetTempPath(),
+        "lightread-test-" + Guid.NewGuid().ToString("N"));
+
+    private string LibraryRoot => Path.Combine(_sandbox, "library");
+
+    private string Inbox => Path.Combine(_sandbox, "inbox");
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_sandbox))
+            {
+                Directory.Delete(_sandbox, true);
+            }
+        }
+        catch (IOException)
+        {
+            // 临时目录删不掉不该让测试变红。
+        }
+    }
+
+    [Fact]
+    public async Task 导入一个txt之后书架上出现这本书()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("夜的命名术.txt", "第一章 开始\n正文内容\n");
+
+        var outcome = await source.ImportAsync([path]);
+
+        Assert.Equal(ImportStatus.Imported, Assert.Single(outcome.Results).Status);
+
+        var shelf = await source.GetBookshelfAsync();
+        Assert.True(shelf.IsSuccess, shelf.ErrorMessage);
+
+        var book = Assert.Single(shelf.Value!);
+        Assert.Equal("夜的命名术", book.Name);
+        Assert.Equal(string.Empty, book.Author);
+    }
+
+    [Fact]
+    public async Task 章节按兜底切分给出来且首节从零开始()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        const string text = "第一章 开始\n正文内容\n";
+        var path = WriteInbox("短篇.txt", text);
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+
+        var chapters = await source.GetChapterListAsync(book.BookUrl);
+
+        Assert.True(chapters.IsSuccess, chapters.ErrorMessage);
+        var only = Assert.Single(chapters.Value!);
+        Assert.Equal(0, only.Index);
+        Assert.Equal("第 1 节", only.Title);
+        Assert.Equal(text.Length, only.WordCount);
+    }
+
+    [Fact]
+    public async Task 取正文拿到这一节的文本()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        const string text = "第一章 开始\n正文内容\n";
+        var path = WriteInbox("短篇.txt", text);
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+
+        var content = await source.GetBookContentAsync(book.BookUrl, 0);
+
+        Assert.True(content.IsSuccess, content.ErrorMessage);
+        Assert.Equal(text, content.Value);
+    }
+
+    [Fact]
+    public async Task 源文件删掉之后仍然读得到因为已经拷进书库()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        const string text = "第一章 开始\n正文内容\n";
+        var path = WriteInbox("短篇.txt", text);
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+        File.Delete(path);
+
+        var content = await source.GetBookContentAsync(book.BookUrl, 0);
+
+        Assert.True(content.IsSuccess, content.ErrorMessage);
+        Assert.Equal(text, content.Value);
+    }
+
+    [Fact]
+    public async Task 没有BOM的GB18030的txt导入后正文不乱码()
+    {
+        Directory.CreateDirectory(Inbox);
+        var path = Path.Combine(Inbox, "gbk书.txt");
+        File.WriteAllBytes(path, Gb18030FirstChapter);
+
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+
+        var content = await source.GetBookContentAsync(book.BookUrl, 0);
+
+        Assert.Equal("第一章 开始", content.Value);
+    }
+
+    [Fact]
+    public async Task CRLF的txt导入后正文里没有游离的CR()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("回车.txt", "第一章 开始\r\n正文内容\r\n");
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+
+        var content = await source.GetBookContentAsync(book.BookUrl, 0);
+
+        Assert.Equal("第一章 开始\n正文内容\n", content.Value);
+    }
+
+    [Fact]
+    public async Task 换一个书源实例书架还在索引被存下来了()
+    {
+        var first = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("短篇.txt", "第一章 开始\n");
+        await first.ImportAsync([path]);
+
+        var second = new LocalBookSource(LibraryRoot);
+        var shelf = await second.GetBookshelfAsync();
+
+        Assert.Equal("短篇", Assert.Single(shelf.Value!).Name);
+    }
+
+    [Fact]
+    public async Task 一次导入多个文件逐个给结果()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var a = WriteInbox("甲.txt", "甲的内容\n");
+        var b = WriteInbox("乙.txt", "乙的内容\n");
+
+        var outcome = await source.ImportAsync([a, b]);
+
+        Assert.Equal(2, outcome.Results.Count);
+        Assert.All(outcome.Results, r => Assert.Equal(ImportStatus.Imported, r.Status));
+
+        var shelf = await source.GetBookshelfAsync();
+        Assert.Equal(2, shelf.Value!.Count);
+    }
+
+    [Fact]
+    public async Task 服务端进度回传对本地书是空操作但仍然算成功()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("短篇.txt", "第一章 开始\n");
+        await source.ImportAsync([path]);
+
+        var shelf = await source.GetBookshelfAsync();
+        var book = Assert.Single(shelf.Value!);
+
+        // 本地书的进度只写本机配置（组装根负责），书源这边什么都不该做——
+        // 但它也不该报失败，否则界面会弹一条无意义的错误。
+        var saved = await source.SaveProgressAsync(new BookProgress(
+            book.Name,
+            book.Author,
+            0,
+            0,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            "第 1 节"));
+
+        Assert.True(saved.IsSuccess, saved.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task 重复导入同一个文件报已存在而且书架不出现重复()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("短篇.txt", "第一章 开始\n");
+        var first = await source.ImportAsync([path]);
+        Assert.Equal(ImportStatus.Imported, Assert.Single(first.Results).Status);
+
+        var again = await source.ImportAsync([path]);
+
+        Assert.Equal(ImportStatus.AlreadyPresent, Assert.Single(again.Results).Status);
+        Assert.Single((await source.GetBookshelfAsync()).Value!);
+    }
+
+    [Fact]
+    public async Task 内容相同但文件名不同也算重复()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var a = WriteInbox("甲.txt", "一样的内容\n");
+        var b = WriteInbox("乙.txt", "一样的内容\n");
+
+        await source.ImportAsync([a]);
+        var second = await source.ImportAsync([b]);
+
+        Assert.Equal(ImportStatus.AlreadyPresent, Assert.Single(second.Results).Status);
+        Assert.Single((await source.GetBookshelfAsync()).Value!);
+    }
+
+    [Fact]
+    public async Task 不认识的扩展名被明确拒绝而且不写进书库()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("某本书.mobi", "这其实不是真的 mobi");
+
+        var outcome = await source.ImportAsync([path]);
+
+        var result = Assert.Single(outcome.Results);
+        Assert.Equal(ImportStatus.Rejected, result.Status);
+        Assert.Contains("不支持", result.Message);
+        Assert.Empty((await source.GetBookshelfAsync()).Value!);
+    }
+
+    [Fact]
+    public async Task 有章节标记的txt按目录规则切并把规则名记下来()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("有目录.txt", BuildMarkedBook(4));
+
+        var outcome = await source.ImportAsync([path]);
+
+        Assert.Equal(string.Empty, Assert.Single(outcome.Results).Note);
+
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+        Assert.Equal(4, book.TotalChapterNum);
+        Assert.Equal("第4章 标题4", book.LatestChapterTitle);
+
+        var chapters = await source.GetChapterListAsync(book.BookUrl);
+
+        Assert.Equal(4, chapters.Value!.Count);
+        Assert.Equal("第1章 标题1", chapters.Value[0].Title);
+        Assert.Equal("目录(去空白)", source.TocRuleName(book.BookUrl));
+    }
+
+    [Fact]
+    public async Task 没有章节标记的txt退回兜底切分并给出提示()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("散文.txt", string.Concat(Enumerable.Repeat("这是一段散文，没有任何标记。", 100)));
+
+        var outcome = await source.ImportAsync([path]);
+
+        Assert.Contains("没识别到章节", Assert.Single(outcome.Results).Note);
+
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var chapters = await source.GetChapterListAsync(book.BookUrl);
+
+        Assert.Equal("第 1 节", chapters.Value![0].Title);
+        Assert.Equal(string.Empty, source.TocRuleName(book.BookUrl));
+    }
+
+    // 章体要长过 1000 字，否则参考实现会把相邻匹配当成误判的卷标题；
+    // 开头留一个换行，好让「目录(去空白)」那条的 lookbehind 接住第一个标题。
+    private static string BuildMarkedBook(int count, int bodyChars = 1200) =>
+        "\n" + string.Concat(Enumerable.Range(1, count).Select(i => $"第{i}章 标题{i}\n{new string('正', bodyChars)}\n"));
+
+    [Fact]
+    public async Task 手动指定目录规则之后章节按那条规则切()
+    {
+        // 这本书第一个标题就顶在第一行：自动挑中的「目录(去空白)」接不住它，
+        // 「目录」那条（行首锚定）接得住。
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25));
+        await source.ImportAsync([path]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var auto = await source.GetChapterListAsync(book.BookUrl);
+        Assert.Equal("前言", auto.Value![0].Title);
+
+        var directory = LightRead.Core.Rules.TxtTocRuleSet.BuiltInRules.First(r => r.Id == -2);
+        source.SetTocRule(book.BookUrl, directory.Id);
+
+        var manual = await source.GetChapterListAsync(book.BookUrl);
+
+        Assert.Equal(25, manual.Value!.Count);
+        Assert.Equal("第1章 标题1", manual.Value[0].Title);
+        Assert.Equal(directory.Name, source.TocRuleName(book.BookUrl));
+        Assert.Equal(directory.Id, source.TocRuleChoice(book.BookUrl));
+    }
+
+    [Fact]
+    public async Task 交回自动挑选会拿到原来那份解析结果()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25));
+        await source.ImportAsync([path]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var auto = source.Chapters(book.BookUrl);
+
+        source.SetTocRule(book.BookUrl, -2);
+        var manual = source.Chapters(book.BookUrl);
+        Assert.NotSame(auto, manual);
+
+        source.SetTocRule(book.BookUrl, null);
+        var backToAuto = source.Chapters(book.BookUrl);
+
+        // 每个规则组合各自缓存：切回来拿到的还是原来那一份，没有重新解析。
+        Assert.Same(auto, backToAuto);
+        Assert.Null(source.TocRuleChoice(book.BookUrl));
+    }
+
+    // 章体要长过 1000 字，否则参考实现会把相邻匹配当成误判的卷标题。
+    private static string BuildMarkedBookFromFirstLine(int count, int bodyChars = 1200) =>
+        string.Concat(Enumerable.Range(1, count).Select(i => $"第{i}章 标题{i}\n{new string('正', bodyChars)}\n"));
+    [Fact]
+    public async Task 停用自动挑中的那条之后自动改挑另一条()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25))]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        // 出厂的自动选择落在「目录(去空白)」上，而它接不住第一行的标题。
+        Assert.Equal("目录(去空白)", source.TocRuleName(book.BookUrl));
+        Assert.Equal("前言", (await source.GetChapterListAsync(book.BookUrl)).Value![0].Title);
+
+        // 把那条停用：自动应当改挑「目录」，第一个标题就被接住了。
+        Assert.True(source.SetTocRuleEnable(-1, false));
+
+        Assert.Equal("目录", source.TocRuleName(book.BookUrl));
+        var chapters = await source.GetChapterListAsync(book.BookUrl);
+        Assert.Equal(25, chapters.Value!.Count);
+        Assert.Equal("第1章 标题1", chapters.Value[0].Title);
+    }
+
+    [Fact]
+    public async Task 手动指定的规则即使被全局停用也照样生效()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25))]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        source.SetTocRuleEnable(-2, false);
+        source.SetTocRule(book.BookUrl, -2);
+
+        // 全局停用只影响「自动挑谁」，不否决用户对这一本的明确指定。
+        Assert.Equal("目录", source.TocRuleName(book.BookUrl));
+        Assert.Equal("第1章 标题1", (await source.GetChapterListAsync(book.BookUrl)).Value![0].Title);
+    }
+
+    [Fact]
+    public async Task 改启停之后自动那一档会重新解析()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25))]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var before = source.Chapters(book.BookUrl);
+
+        source.SetTocRuleEnable(-1, false);
+
+        var after = source.Chapters(book.BookUrl);
+
+        Assert.NotSame(before, after);
+        Assert.Equal("第1章 标题1", after[0].Title);
+    }
+
+    [Fact]
+    public async Task 启停覆盖能从构造参数读回来()
+    {
+        var first = new LocalBookSource(LibraryRoot);
+        await first.ImportAsync([WriteInbox("顶格.txt", BuildMarkedBookFromFirstLine(25))]);
+        var book = Assert.Single((await first.GetBookshelfAsync()).Value!);
+        first.SetTocRuleEnable(-1, false);
+
+        var second = new LocalBookSource(LibraryRoot, null, first.TocRuleEnableOverrides);
+
+        Assert.Equal("目录", second.TocRuleName(book.BookUrl));
+    }
+
+    [Fact]
+    public async Task 重复设同一个启停状态不算变化()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+
+        Assert.True(source.SetTocRuleEnable(-3, true));
+        Assert.False(source.SetTocRuleEnable(-3, true));
+    }
+    [Fact]
+    public async Task 导入epub之后书架上有它并带着作者与封面()
+    {
+        var cover = new byte[] { 0xFF, 0xD8, 0xFF };
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInboxBytes("夜.epub", EpubFixture.TwoChapters(cover))]);
+
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        Assert.Equal("夜的命名术", book.Name);
+        Assert.Equal("会说话的肘子", book.Author);
+        Assert.Equal(2, book.TotalChapterNum);
+        Assert.Equal(book.BookUrl, book.CoverUrl);
+
+        var fetched = await source.GetCoverAsync(book.CoverUrl);
+
+        Assert.True(fetched.IsSuccess, fetched.ErrorMessage);
+        Assert.Equal(cover, fetched.Value);
+    }
+
+    [Fact]
+    public async Task epub的章节来自它自己的顺序而不是目录规则()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInboxBytes("夜.epub", EpubFixture.TwoChapters())]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var chapters = await source.GetChapterListAsync(book.BookUrl);
+
+        Assert.Equal(["第一章 开始", "第二章 继续"], chapters.Value!.Select(c => c.Title));
+        // 章名不该重复出现在正文里：阅读器会把它当页眉单独画一遍。
+        Assert.Equal("甲的内容", (await source.GetBookContentAsync(book.BookUrl, 0)).Value);
+        Assert.Equal("epub", source.FormatOf(book.BookUrl));
+        Assert.Equal(string.Empty, source.TocRuleName(book.BookUrl));
+    }
+
+    [Fact]
+    public async Task 坏掉的epub被明确拒绝而且不写进书库()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var path = WriteInboxBytes("坏的.epub", EpubFixture.Bytes("这不是 zip"));
+
+        var outcome = await source.ImportAsync([path]);
+
+        var result = Assert.Single(outcome.Results);
+        Assert.Equal(ImportStatus.Rejected, result.Status);
+        Assert.Contains("zip", result.Message);
+        Assert.Empty((await source.GetBookshelfAsync()).Value!);
+    }
+
+    private string WriteInboxBytes(string fileName, byte[] content)
+    {
+        Directory.CreateDirectory(Inbox);
+        var path = Path.Combine(Inbox, fileName);
+        File.WriteAllBytes(path, content);
+        return path;
+    }
+    [Fact]
+    public async Task 源文件已经在书库里时拒绝导入()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+
+        // 书库里那一份：它的「拷贝」就是它自己，删了用户就真没了。
+        var copy = Assert.Single(Directory.GetFiles(LibraryRoot, "*.txt"));
+
+        var outcome = await source.ImportAsync([copy]);
+
+        var result = Assert.Single(outcome.Results);
+        Assert.Equal(ImportStatus.Rejected, result.Status);
+        Assert.Contains("书库", result.Message);
+        Assert.Single((await source.GetBookshelfAsync()).Value!);
+        Assert.True(File.Exists(copy));
+    }
+
+    [Fact]
+    public async Task 移除之后书架不再列出拷贝也没了但原始文件还在()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        var original = WriteInbox("短篇.txt", "第一章 开始\n");
+        await source.ImportAsync([original]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+        var copy = Assert.Single(Directory.GetFiles(LibraryRoot, "*.txt"));
+
+        Assert.True(source.Remove(book.BookUrl));
+
+        Assert.Empty((await source.GetBookshelfAsync()).Value!);
+        Assert.False(File.Exists(copy));
+
+        // 程序从头到尾只读过那份原始文件，没写过它。
+        Assert.True(File.Exists(original));
+        Assert.Equal("第一章 开始\n", File.ReadAllText(original));
+    }
+
+    [Fact]
+    public async Task 移除之后再取目录与正文都报找不到()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("短篇.txt", "第一章 开始\n")]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        source.Remove(book.BookUrl);
+
+        Assert.False((await source.GetChapterListAsync(book.BookUrl)).IsSuccess);
+        Assert.False((await source.GetBookContentAsync(book.BookUrl, 0)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task 移除一本不存在的书返回假而不是抛异常()
+    {
+        var source = new LocalBookSource(LibraryRoot);
+
+        Assert.False(source.Remove("local:根本没有这本"));
+    }
+    [Fact]
+    public async Task 兜底切分长度是全局设置而不是写死的()
+    {
+        // 450 字、一个换行都没有：默认 10240 切成一节，设成 100 就该切成五节。
+        var text = string.Concat(Enumerable.Repeat("这是一段散文，没有任何标记。", 30));
+        var source = new LocalBookSource(LibraryRoot, null, null, fallbackChunkChars: 100);
+        await source.ImportAsync([WriteInbox("散文.txt", text)]);
+
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        Assert.Equal(5, book.TotalChapterNum);
+        Assert.Equal("第 1 节", (await source.GetChapterListAsync(book.BookUrl)).Value![0].Title);
+    }
+
+    private string WriteInbox(string fileName, string content)
+    {
+        Directory.CreateDirectory(Inbox);
+        var path = Path.Combine(Inbox, fileName);
+        File.WriteAllText(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return path;
+    }
+}

@@ -1,5 +1,6 @@
 using LightRead.Core.Legado;
 using LightRead.Core.Progress;
+using LightRead.Core.Sources;
 using LightRead.Core.Text;
 
 namespace LightRead.Core.Reading;
@@ -19,7 +20,7 @@ public sealed class ReaderSession
 {
     private const int ContentCacheCapacity = 5;
 
-    private readonly ILegadoClient _client;
+    private IBookSource _source;
     private ITextMeasurer _measurer;
     private readonly Dictionary<int, string> _contentCache = new();
     private readonly LinkedList<int> _recentlyUsed = new();
@@ -51,9 +52,36 @@ public sealed class ReaderSession
         SanitizedText Sanitized,
         IReadOnlyList<TextPage> Lines);
 
-    public ReaderSession(ILegadoClient client, ITextMeasurer measurer)
+    /// <summary>
+    /// 换一个书源接着读。本地书与 web 书各由一个书源提供，打开前先切过去——
+    /// 这比按地址前缀路由直白，也不会让「这本书是哪来的」变成一个字符串约定。
+    /// </summary>
+    public void UseSource(IBookSource source)
     {
-        _client = client;
+        _source = source;
+    }
+
+    /// <summary>
+    /// 把当前这本书放掉。书被移出书库时用它——别让会话继续指着一本已经不存在的书。
+    /// </summary>
+    public void Close()
+    {
+        CurrentBook = null;
+        Catalog = null;
+        Pages = [];
+        _lines = [];
+        _chapterRawLength = 0;
+        ChapterIndex = 0;
+        ChapterRawOffset = 0;
+        PageIndex = 0;
+        _sanitized = TextSanitizer.Sanitize(string.Empty);
+        _breakCache = null;
+        ClearCache();
+    }
+
+    public ReaderSession(IBookSource source, ITextMeasurer measurer)
+    {
+        _source = source;
         _measurer = measurer;
     }
 
@@ -104,7 +132,7 @@ public sealed class ReaderSession
         SanitizerOptions sanitizerOptions,
         CancellationToken cancellationToken = default)
     {
-        var chapters = await _client.GetChapterListAsync(book.BookUrl, cancellationToken);
+        var chapters = await _source.GetChapterListAsync(book.BookUrl, cancellationToken);
         if (!chapters.IsSuccess)
         {
             return OpenOutcome.Fail(chapters.ErrorMessage);
@@ -327,7 +355,6 @@ public sealed class ReaderSession
         var paragraphSpacing = (ParagraphSpacingSource?.Invoke() ?? 0) * _measurer.LineHeight;
         // 切页只用已经断好的行，不再自己断一次（以前同一份文本、同一个宽度断了两遍）。
         Pages = paginator.Paginate(cache.Lines, cache.Sanitized.Display, _box, headingLines, paragraphSpacing);
-
         var displayOffset = _sanitized.ToDisplay(ChapterRawOffset);
         PageIndex = Paginator.PageIndexForOffset(Pages, displayOffset);
         SyncAnchorFromPage();
@@ -359,7 +386,7 @@ public sealed class ReaderSession
             }
         }
 
-        var result = await _client.GetBookContentAsync(CurrentBook!.BookUrl, chapterIndex, cancellationToken);
+        var result = await _source.GetBookContentAsync(CurrentBook!.BookUrl, chapterIndex, cancellationToken);
         if (!result.IsSuccess)
         {
             return (false, string.Empty, result.ErrorMessage);
