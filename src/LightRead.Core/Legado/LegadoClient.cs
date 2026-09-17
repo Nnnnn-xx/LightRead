@@ -211,6 +211,13 @@ public sealed partial class LegadoClient : ILegadoClient
         {
             return (false, default, $"连不上服务：{ex.Message}");
         }
+        catch (ObjectDisposedException)
+        {
+            // 改地址或程序退出时 _http 会被释放，这一枪就打不出去了。让它穿出这个方法，
+            // 只会变成一个没人 await 的 Task 异常，一直挂到 GC 才在终结器线程上炸响
+            // （crash.log 里那条就是这么来的）。当成一次普通失败收尾。
+            return (false, default, "连接已被重置，请重试");
+        }
     }
 
     private async Task<(bool Ok, byte[]? Bytes, string Message)> TryGetBytesAsync(
@@ -254,6 +261,11 @@ public sealed partial class LegadoClient : ILegadoClient
         catch (HttpRequestException ex)
         {
             return (false, null, $"连不上服务：{ex.Message}");
+        }
+        catch (ObjectDisposedException)
+        {
+            // 同上：封面是刷新流程里最后跑的一段，最容易撞上被释放的 _http。
+            return (false, null, "连接已被重置，请重试");
         }
     }
 
