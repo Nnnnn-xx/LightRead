@@ -21,6 +21,8 @@ internal sealed class BookshelfView : Grid
     private readonly Brush Text;
     private readonly Brush Dim;
     private readonly Brush CoverBack;
+    private readonly Brush LocalBadge;
+    private readonly Brush WebBadge;
     private readonly Brush _surface;
     private readonly Brush _border;
 
@@ -48,6 +50,8 @@ internal sealed class BookshelfView : Grid
         Text = palette.Text;
         Dim = palette.DimText;
         CoverBack = palette.CoverPlaceholder;
+        LocalBadge = palette.LocalBadge;
+        WebBadge = palette.WebBadge;
         _surface = palette.Surface;
         _border = palette.Border;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -272,13 +276,20 @@ internal sealed class BookshelfView : Grid
             FontSize = 15,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
-        titleRow.Children.Add(new TextBlock
+        titleRow.Children.Add(new Border
         {
-            Text = entry.Kind == BookSourceKind.Local ? "本地" : "web",
-            Foreground = Dim,
-            FontSize = 11,
-            Margin = new Thickness(6, 3, 0, 0),
+            // 两个来源的底色在调色板里（本地偏蓝、web 偏紫），靠色相分开。
+            Background = entry.Kind == BookSourceKind.Local ? LocalBadge : WebBadge,
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 2, 6, 2),
+            Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = entry.Kind == BookSourceKind.Local ? "本地" : "web",
+                Foreground = Text,
+                FontSize = 11,
+            },
         });
         info.Children.Add(titleRow);
         info.Children.Add(new TextBlock

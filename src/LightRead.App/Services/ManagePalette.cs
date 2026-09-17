@@ -36,6 +36,15 @@ internal sealed class ManagePalette
 
     public SolidColorBrush CoverPlaceholder { get; } = new();
 
+    /// <summary>
+    /// 书架上「本地 / web」那两个来源标签的底色。两者靠<b>色相</b>分开（本地偏蓝、web 偏紫），
+    /// 不只差深浅——只差深浅，一眼扫过去是分不出来的。字色不另开一档：
+    /// 这两档底色在浅色下够浅、在深色下够亮，常规的 Text 在上面都读得清。
+    /// </summary>
+    public SolidColorBrush LocalBadge { get; } = new();
+
+    public SolidColorBrush WebBadge { get; } = new();
+
     public SolidColorBrush CurrentChapter { get; } = new();
 
     public SolidColorBrush ErrorSurface { get; } = new();
@@ -116,6 +125,8 @@ internal sealed class ManagePalette
             Set(StrongText, 0x00, 0x00, 0x00);
             Set(Warning, 0xB2, 0x50, 0x00);
             Set(CoverPlaceholder, 0xE2, 0xE2, 0xE2);
+            Set(LocalBadge, 0xD5, 0xE7, 0xF8);
+            Set(WebBadge, 0xE5, 0xDC, 0xF7);
             Set(ErrorSurface, 0xFD, 0xE7, 0xE7);
             Set(SwitchOff, 0xE2, 0xE2, 0xE2);
             // 浅色下用绿 300（#81C784）。不用更浅的绿 200：那个亮度（对比度 ≈ 1.35）
@@ -134,6 +145,8 @@ internal sealed class ManagePalette
             Set(StrongText, 0xFF, 0xFF, 0xFF);
             Set(Warning, 0xE0, 0x90, 0x60);
             Set(CoverPlaceholder, 0x3A, 0x3A, 0x3A);
+            Set(LocalBadge, 0x2A, 0x4A, 0x70);
+            Set(WebBadge, 0x4A, 0x3A, 0x7A);
             Set(ErrorSurface, 0x5A, 0x28, 0x28);
             Set(SwitchOff, 0x3A, 0x3A, 0x3A);
             // 深色下同一颗绿要压深一档：浅绿铺在 #2C2C2C 上会变成一颗很亮的胶囊。
