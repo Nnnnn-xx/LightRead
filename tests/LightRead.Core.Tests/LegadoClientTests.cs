@@ -287,4 +287,27 @@ public class LegadoClientTests
 
         Assert.Equal(12000, Assert.Single(chapters).WordCount);
     }
+    // ---- 连接生命周期 ----
+
+    [Fact]
+    public async Task 连接已被释放时返回失败而不是让异常逃出去()
+    {
+        using var server = new FakeLegadoServer();
+        server.SetBody("/getBookshelf", BookshelfJson);
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseAddress) };
+        var client = new LegadoClient(http, new LegadoClientOptions(), new RecordingDelayScheduler());
+
+        // 换服务地址或程序退出时 AppHost 会释放 HttpClient，而书架刷新是 fire-and-forget 的：
+        // 没人 await，异常就一路挂到 GC，最后在终结器线程上炸响并写进 crash.log。
+        http.Dispose();
+
+        var shelf = await client.GetBookshelfAsync();
+        var cover = await client.GetCoverAsync("http://x/c.png");
+
+        Assert.False(shelf.IsSuccess);
+        Assert.Contains("连接已被重置", shelf.ErrorMessage);
+        Assert.False(cover.IsSuccess);
+        Assert.Contains("连接已被重置", cover.ErrorMessage);
+    }
 }
