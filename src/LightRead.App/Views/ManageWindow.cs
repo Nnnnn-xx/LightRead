@@ -13,7 +13,7 @@ namespace LightRead.App.Views;
 
 /// <summary>
 /// 管理窗：装书架页和设置页。带系统原生边框，可以拖、可以调大小、有最小化按钮，
-/// 但它不进任务栏、不进 Alt+Tab、不被录屏捕获。
+/// 但它不进任务栏、不进 Alt+Tab、不被录屏捕获；也不参与自动隐藏——鼠标移开不消失。
 ///
 /// 配色与阅读窗完全无关——这里是"正经干活"的地方，不该跟着伪装走。
 /// 浅色 / 深色 / 跟随系统三档，默认跟随系统。
@@ -623,7 +623,9 @@ internal sealed class ManageWindow : Window
     {
         var handle = new WindowInteropHelper(this).Handle;
 
-        // 管理窗不再排除录屏：它没有什么需要藏的内容。
+        // 管理窗也排除录屏：书架页和设置页被截进图里、被共享出去，一样是把伪装抖出来。
+        // 只做这一件事——不牵连自动隐藏：管理窗该待在屏幕上就待着，鼠标移开不消失。
+        NativeMethods.ExcludeFromCapture(handle);
         HwndSource.FromHwnd(handle)?.AddHook(WndProc);
         NativeMethods.HideFromTaskbarAndAltTab(handle);
         NativeMethods.RemoveMinimizeBox(handle);

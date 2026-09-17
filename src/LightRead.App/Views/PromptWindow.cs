@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using LightRead.App.Interop;
 
 namespace LightRead.App.Views;
 
@@ -8,6 +10,8 @@ namespace LightRead.App.Views;
 ///
 /// 管理窗是普通窗口，用标准模态对话框就够了，不必像阅读窗那样自绘。
 /// 样式与调色板从 owner 借过来，免得弹出来是系统方角白底、和设置页两个样子。
+///
+/// 它自己也排录屏：从设置页弹出来的重命名框被截进图里，跟管理窗被截进去是一回事。
 /// </summary>
 internal static class PromptWindow
 {
@@ -46,7 +50,6 @@ internal static class PromptWindow
         var window = new Window
         {
             Title = title,
-            Owner = owner,
             Content = body,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             SizeToContent = SizeToContent.WidthAndHeight,
@@ -56,6 +59,14 @@ internal static class PromptWindow
             // ToolWindow：小对话框不需要最小化/最大化按钮。
             WindowStyle = WindowStyle.ToolWindow,
         };
+
+        // 排录屏要在设 Owner 之前就订阅好：设 Owner 会把 HWND 提前建出来，而 HWND 一
+        // 出来 SourceInitialized 就发完了——订阅写在后面就永远等不到。跟 ManageWindow
+        // 那句「先订阅再碰 Handle」是同一个坑，只是触发它的从 Handle 换成了 Owner。
+        window.SourceInitialized += (_, _) =>
+            NativeMethods.ExcludeFromCapture(new WindowInteropHelper(window).Handle);
+
+        window.Owner = owner;
 
         foreach (var dictionary in owner.Resources.MergedDictionaries)
         {
