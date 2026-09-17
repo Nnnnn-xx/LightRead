@@ -20,6 +20,7 @@ internal sealed class BookshelfView : Grid
 
     private readonly AppHost _host;
     private readonly TextBox _search = new();
+    private readonly TextBlock _placeholder = new();
     private readonly TextBlock _status = new();
     private readonly StackPanel _rows = new();
 
@@ -46,9 +47,31 @@ internal sealed class BookshelfView : Grid
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         _search.Padding = new Thickness(6, 4, 6, 4);
-        _search.TextChanged += (_, _) => RenderRows();
-        SetColumn(_search, 0);
-        header.Children.Add(_search);
+        _search.TextChanged += (_, _) =>
+        {
+            // 提示字只在空着的时候现身，所以跟着文字一起更新。
+            _placeholder.Visibility = _search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            RenderRows();
+        };
+
+        // 空搜索框就是个白框，说不出自己是干什么的。补一句提示字，顺便把
+        // "按什么搜"讲明白——这里的过滤确实书名和作者都认。
+        _placeholder.Text = "搜索书名或作者";
+        _placeholder.Foreground = Dim;
+        _placeholder.VerticalAlignment = VerticalAlignment.Center;
+        // 窗口窄到放不下这句时收成省略号，而不是溢出搜索框。
+        _placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
+        // 只负责看：不接鼠标，点在提示字上照样聚焦到输入框。
+        _placeholder.IsHitTestVisible = false;
+        // 左沿对齐输入框里文字的起点：1 的边框 + 6 的内边距。
+        _placeholder.Margin = new Thickness(7, 0, 0, 0);
+
+        // 提示字叠在输入框上，两者共用同一格。
+        var searchLayer = new Grid();
+        searchLayer.Children.Add(_search);
+        searchLayer.Children.Add(_placeholder);
+        SetColumn(searchLayer, 0);
+        header.Children.Add(searchLayer);
 
         _refresh.Content = "刷新";
         _refresh.Margin = new Thickness(6, 0, 0, 0);

@@ -148,13 +148,22 @@ internal sealed class AppHost : IDisposable
     {
         // 顺序是这件事的关键，不能换回去。
         //
+        // 第 0 步：先换度量。字号、行距、字距、字体全在度量里，而分页只用度量算行高与断行。
+        // 漏掉这一步的表现就是你看到的那个：渲染层按【新】字号画，分页却还用【旧】行高——
+        // "字号调小了，行数还是那么几行，底下明明还能放一行"。
+        //
+        // 为什么必须在这里换：设置页改字号走的是 MutateProfile → AddOrReplaceProfile，
+        // 切方案走 SelectProfile，两者都只落到 ApplyAppearance；UpdateMeasurer 全项目
+        // 只有这里调得到（UpdateProfile 里曾经也换一次，已删：两条路各换一次只会白重排两遍）。
+        _session.UpdateMeasurer(CreateMeasurer());
+
         // 套用外观改的正是 _pageHost / _footer 的边距与字体，而它内部会渲染一次。
         // 先分页后套用的话：分页按【旧】边距的尺寸算，画面却按【新】边距画，
         // 而且改完之后没有任何人再分页、再重画——永远差一步。表现就是
         // "把边距改回去了，还是一大堆边距"。
         //
-        // 正确次序：先套用外观（改尺寸）→ 分页（UpdateLayout 保证读到的是新尺寸）
-        // → 再画一次（把新分页结果画出来；RenderingWindow 内部那次画的是旧结果）。
+        // 正确次序：先换度量 → 再套用外观（改尺寸）→ 分页（UpdateLayout 保证读到的是新尺寸）
+        // → 再画一次（把新分页结果画出来；ReadingWindow 内部那次画的是旧结果）。
         _reading?.ApplyAppearance();
         _manage?.ApplyAppearance();
 
@@ -276,10 +285,10 @@ internal sealed class AppHost : IDisposable
 
     public void UpdateProfile(AppearanceProfile profile)
     {
-        // 换配色或字号不能把正在读的书关掉：只换度量并重排，阅读锚点原样保留。
+        // 换配色或字号不能把正在读的书关掉：重排即可，阅读锚点原样保留。
+        // 度量不在这里换——ApplyAppearance 会换（放一处，别让两条路各换一次）。
         _config = _config.WithCurrentProfile(profile);
         Persist();
-        _session.UpdateMeasurer(CreateMeasurer());
         _lastError = null;
         ApplyAppearance();
     }
@@ -379,6 +388,9 @@ internal sealed class AppHost : IDisposable
             case HotkeyAction.MasterSwitch:
                 _visibility.SetMasterSwitch(!_visibility.MasterSwitchOn);
                 SyncVisibility();
+                break;
+            case HotkeyAction.ManageWindow:
+                SummonManageWindow();
                 break;
             case HotkeyAction.PreviousPage:
                 _ = PreviousPageAsync();
@@ -613,6 +625,34 @@ internal sealed class AppHost : IDisposable
         _reading?.Activate();
     }
 
+    /// <summary>
+    /// 全局快捷键开/关管理窗。总开关关着时不生效——那一档的语义是"除总开关以外全部失效"。
+    ///
+    /// 它顶替的是"再启动一次 exe 把管理窗找回来"那条路：管理窗不进任务栏、也不进 Alt+Tab，
+    /// 被最小化或被别的窗口盖住之后就很难找。页码传 null，表示停在上次那一页——
+    /// 这个入口的语义是"把管理窗还给我"，不该顺手把书架/设置换掉。
+    /// </summary>
+    private void SummonManageWindow()
+    {
+        // 取色期间不理会：那时两个窗口是特意让开的，弹回来正好盖住要吸的那块屏幕。
+        if (!_visibility.MasterSwitchOn || _colorPickCallback is not null)
+        {
+            return;
+        }
+
+        // 已经开着、而且就在前面：再按一次是收起来。走 CloseManage 而不是 Hide——
+        // 它顺手解除"管理窗开着"这个挂起，并让阅读窗按鼠标实际位置决定要不要回来，
+        // 跟管理窗自己的关闭按钮是同一条路径。
+        if (_manage is { IsVisible: true, IsActive: true })
+        {
+            CloseManage();
+            return;
+        }
+
+        // 其余都归"把它弄到前面来"：从没开过、被别的窗口盖住、被最小化。
+        OpenManage();
+    }
+
     public void NotifyReadingDragOrResizeStarted()
     {
         _visibility.Suspend(HideSuspendReason.DraggingOrResizing);
@@ -701,14 +741,21 @@ internal sealed class AppHost : IDisposable
 
     // ---- 管理窗 ----
 
-    public void OpenManage(ManagePage page)
+    /// <param name="page">
+    /// 落到哪一页。不给（null）就停在上次那一页：全局快捷键那条路是"把管理窗还给我"，
+    /// 不该顺手把正在看的那页换掉。
+    /// </param>
+    public void OpenManage(ManagePage? page = null)
     {
         if (_manage is null)
         {
             return;
         }
 
-        if (page == ManagePage.Bookshelf)
+        // 不给页码就停在上次那一页——"把管理窗还给我"不该顺手把正在看的那页换掉。
+        var target = page ?? _manage.CurrentPage;
+
+        if (target == ManagePage.Bookshelf)
         {
             _ = _manage.RefreshBookshelfAsync();
         }
@@ -729,7 +776,7 @@ internal sealed class AppHost : IDisposable
 
         SyncVisibility();
 
-        _manage.ShowPage(page);
+        _manage.ShowPage(target);
 
         // 它不在任务栏，一旦被最小化就没有别的入口能叫回来，所以唤起时先还原。
         if (_manage.WindowState == WindowState.Minimized)

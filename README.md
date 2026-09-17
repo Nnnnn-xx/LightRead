@@ -8,10 +8,10 @@
 
 到 [Releases](https://github.com/cangming99/LightRead/releases) 下载，两个包选一个：
 
-| 文件 | 大小 | 需要先装什么 |
-|---|---|---|
-| `...-win-x64-standalone.exe` | 约 57 MB | 什么都不用装，拷过去双击即用 |
-| `...-win-x64-needs-dotnet9.exe` | 约 0.4 MB | [.NET 桌面运行时 9](https://dotnet.microsoft.com/download/dotnet/9.0) |
+| 文件 | 需要先装什么 |
+|---|---|
+| `...-win-x64-standalone.exe` | 什么都不用装，拷过去双击即用 |
+| `...-win-x64-needs-dotnet10.exe` | [.NET 桌面运行时 10](https://dotnet.microsoft.com/download/dotnet/10.0) |
 
 第一次启动会落在设置页，填上你的 Legado 服务端地址即可。
 
@@ -20,6 +20,7 @@
 | 操作 | 效果 |
 |---|---|
 | `Alt+H` | 总开关：关闭时窗口强制隐藏，其余快捷键一律失效 |
+| `Alt+M` | 唤起管理窗：它不在任务栏，被盖住或最小化后用这条找回 |
 | 鼠标移开阅读窗 | 自动隐藏，原位留一个唤起区 |
 | 在唤起区内双击 | 唤回阅读窗 |
 | 滚轮 | 翻页 |
@@ -44,11 +45,11 @@
 配置写在 exe 同目录的 `config.json`，退出时保存，分两部分：
 
 - **`Profiles`** —— 外观方案：背景色、文字颜色、字体、字号、行距、段间距、字距、正文与页脚的四边距、页脚显示内容
-- **`Behavior`** —— 行为：服务端地址、五个全局快捷键、滚轮方向、段首缩进、两个窗口的位置与尺寸、管理窗主题、窗口置顶、阅读页常显
+- **`Behavior`** —— 行为：服务端地址、六个全局快捷键、滚轮方向、段首缩进、两个窗口的位置与尺寸、管理窗主题、窗口置顶、阅读页常显
 
 ## 从源码构建
 
-需要 .NET 9 SDK。
+需要 .NET 10 SDK。
 
 ```powershell
 dotnet run --project src/LightRead.App
@@ -65,7 +66,7 @@ dotnet publish src/LightRead.App/LightRead.App.csproj -c Release -r win-x64 `
   -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
   -o release/standalone
 
-# 框架依赖：体积小，目标机器需要 .NET 桌面运行时 9
+# 框架依赖：目标机器需要 .NET 桌面运行时 10
 dotnet publish src/LightRead.App/LightRead.App.csproj -c Release -r win-x64 `
   --self-contained false -p:PublishSingleFile=true `
   -o release/lite

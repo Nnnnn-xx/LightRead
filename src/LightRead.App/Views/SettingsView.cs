@@ -179,6 +179,7 @@ internal sealed class SettingsView : Grid
         }
 
         _hotkeyBoxes["总开关"].Gesture = _host.Behavior.MasterSwitchHotkey;
+        _hotkeyBoxes["管理窗"].Gesture = _host.Behavior.ManageWindowHotkey;
         _hotkeyBoxes["上一页"].Gesture = _host.Behavior.PreviousPageHotkey;
         _hotkeyBoxes["下一页"].Gesture = _host.Behavior.NextPageHotkey;
         _hotkeyBoxes["上一章"].Gesture = _host.Behavior.PreviousChapterHotkey;
@@ -516,12 +517,15 @@ internal sealed class SettingsView : Grid
         var group = Group("全局快捷键");
 
         group.Children.Add(HotkeyRow("总开关", value => _host.Behavior with { MasterSwitchHotkey = value }));
+        group.Children.Add(HotkeyRow("管理窗", value => _host.Behavior with { ManageWindowHotkey = value }));
         group.Children.Add(HotkeyRow("上一页", value => _host.Behavior with { PreviousPageHotkey = value }));
         group.Children.Add(HotkeyRow("下一页", value => _host.Behavior with { NextPageHotkey = value }));
         group.Children.Add(HotkeyRow("上一章", value => _host.Behavior with { PreviousChapterHotkey = value }));
         group.Children.Add(HotkeyRow("下一章", value => _host.Behavior with { NextChapterHotkey = value }));
 
         group.Children.Add(Hint("点击后按下组合键，Esc 取消。仅支持组合键，录入期间全局快捷键暂停响应。"));
+        // 「管理窗」和翻页那几个不是一类：它跟总开关一样随时注册着。
+        group.Children.Add(Hint("前两条不看阅读页在不在：「管理窗」随时按得出来（它不在任务栏，被盖住或最小化了就靠它找回）；总开关关闭时，除它自己以外全部失效。"));
         _hotkeyStatus.Foreground = _warning;
         _hotkeyStatus.TextWrapping = TextWrapping.Wrap;
         group.Children.Add(_hotkeyStatus);

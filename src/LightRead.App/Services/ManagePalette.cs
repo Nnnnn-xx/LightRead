@@ -40,6 +40,16 @@ internal sealed class ManagePalette
 
     public SolidColorBrush ErrorSurface { get; } = new();
 
+    /// <summary>
+    /// 开关的两个轨道色。单独开键、不走 Accent：Accent 是半透明叠色，铺在卡片上
+    /// 只有一层淡淡的灰（浅色下 ≈ #D9D9D9），拿它当"开"根本看不出来；
+    /// 而关了的时候又不描边，底色得自己立住。值与 CoverPlaceholder 相同，
+    /// 但它名字里写的是封面占位——两者各自单独调，不要合并。
+    /// </summary>
+    public SolidColorBrush SwitchOff { get; } = new();
+
+    public SolidColorBrush SwitchOn { get; } = new();
+
     public bool IsLight { get; private set; } = true;
 
     /// <summary>窗口标题栏用的 COLORREF（0x00BBGGRR）；深色模式下不该留一条白标题栏。</summary>
@@ -57,6 +67,8 @@ internal sealed class ManagePalette
     public const string StrongTextKey = "Manage.StrongText";
     public const string AccentKey = "Manage.Accent";
     public const string ErrorSurfaceKey = "Manage.ErrorSurface";
+    public const string SwitchOffKey = "Manage.SwitchOff";
+    public const string SwitchOnKey = "Manage.SwitchOn";
 
     /// <summary>
     /// 把这一档的颜色以<b>副本</b>写进资源字典。必须是副本：进了资源字典的画刷会被 WPF 冻结，
@@ -75,6 +87,8 @@ internal sealed class ManagePalette
         target[StrongTextKey] = new SolidColorBrush(StrongText.Color);
         target[AccentKey] = new SolidColorBrush(CurrentChapter.Color);
         target[ErrorSurfaceKey] = new SolidColorBrush(ErrorSurface.Color);
+        target[SwitchOffKey] = new SolidColorBrush(SwitchOff.Color);
+        target[SwitchOnKey] = new SolidColorBrush(SwitchOn.Color);
     }
 
     public void ApplyTheme(ManageThemeMode mode)
@@ -103,6 +117,10 @@ internal sealed class ManagePalette
             Set(Warning, 0xB2, 0x50, 0x00);
             Set(CoverPlaceholder, 0xE2, 0xE2, 0xE2);
             Set(ErrorSurface, 0xFD, 0xE7, 0xE7);
+            Set(SwitchOff, 0xE2, 0xE2, 0xE2);
+            // 浅色下用绿 300（#81C784）。不用更浅的绿 200：那个亮度（对比度 ≈ 1.35）
+            // 和原来的灰差不多，等于换了个色调、没解决"看不清"。
+            Set(SwitchOn, 0x81, 0xC7, 0x84);
             CurrentChapter.Color = Color.FromArgb(0x26, 0x00, 0x00, 0x00);
         }
         else
@@ -117,6 +135,9 @@ internal sealed class ManagePalette
             Set(Warning, 0xE0, 0x90, 0x60);
             Set(CoverPlaceholder, 0x3A, 0x3A, 0x3A);
             Set(ErrorSurface, 0x5A, 0x28, 0x28);
+            Set(SwitchOff, 0x3A, 0x3A, 0x3A);
+            // 深色下同一颗绿要压深一档：浅绿铺在 #2C2C2C 上会变成一颗很亮的胶囊。
+            Set(SwitchOn, 0x4C, 0x8F, 0x5C);
             CurrentChapter.Color = Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF);
         }
 

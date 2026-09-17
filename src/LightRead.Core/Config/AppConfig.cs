@@ -53,19 +53,23 @@ public sealed record AppearanceProfile
     public double LetterSpacing { get; init; }
 
     /// <summary>
-    /// 页面四周留白（左、上、右、下），单位与字号一致。
+    /// 页面四周留白（左、上、右、下）。
+    /// 值直接当作像素用（ReadingWindow 把它接到 _pageHost.Margin 上，不再乘字号）——
+    /// 所以 5 就是 5，不是 5 个字高。
+    /// 默认只有下边距留 5：正文贴着上/左/右三边，底下留一点，免得最后一行
+    /// 正好压在页脚上。
     /// 名字是 Margins 而不是 Margin：早期版本用的是单个数字 Margin，
     /// 换个名字它就成了"未知字段"被 JSON 忽略，旧配置照常加载、其余设置不会丢，
     /// 只有页边距回到默认（本来也得重设）。
     /// </summary>
-    public PageMargins Margins { get; init; } = PageMargins.Uniform(10);
+    public PageMargins Margins { get; init; } = new(0, 0, 0, 5);
 
     /// <summary>
     /// 页脚自身的四周留白。与 <see cref="Margins"/>（正文区四边）相互独立：
     /// 正文区那组决定正文离窗口和页脚多远，这一组决定页脚离窗口多远。
-    /// 默认值就是此前写死的 0 / 0 / 10 / 4，所以外观不变。
+    /// 默认全 0：页脚就贴着窗口下沿，留白完全交给正文区那组去管。
     /// </summary>
-    public PageMargins FooterMargins { get; init; } = new(0, 0, 10, 4);
+    public PageMargins FooterMargins { get; init; } = PageMargins.Uniform(0);
 
 
     public FooterOptions Footer { get; init; } = new();
@@ -105,6 +109,13 @@ public sealed record BehaviorConfig
     public string ServerAddress { get; init; } = string.Empty;
 
     public string MasterSwitchHotkey { get; init; } = "Alt+H";
+
+    /// <summary>
+    /// 唤起管理窗。跟总开关一样始终注册着，不看阅读窗可不可见——管理窗既不进任务栏
+    /// 也不进 Alt+Tab，被最小化或被别的窗口盖住之后，这条是最快的找回方式。
+    /// 总开关关闭时它同样失效。
+    /// </summary>
+    public string ManageWindowHotkey { get; init; } = "Alt+M";
 
     public string PreviousPageHotkey { get; init; } = "Alt+Left";
 

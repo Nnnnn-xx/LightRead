@@ -43,37 +43,47 @@ internal sealed class ManageWindow : Window
           <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
+            <!-- 行高向输入框看齐。开关本体高 20，但排版卡片里它和 29 高的输入框
+                 同处一列，不撑一下行高就会明显矮一截。 -->
+            <Setter Property="MinHeight" Value="28" />
+            <!-- 药丸之外也是可点区域，光标给个提示，否则很容易只当它是个图标。 -->
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                   <StackPanel Orientation="Horizontal" Background="Transparent">
-                    <Border x:Name="Box"
-                            Width="16" Height="16" CornerRadius="5"
-                            Background="{DynamicResource Manage.Input}"
-                            BorderBrush="{DynamicResource Manage.Border}"
-                            BorderThickness="1"
+                    <!-- 胶囊轨道。开关本体高 20：比复选框那种 16 的小方框更能站住
+                         一个 29 高的输入框，也不用把一个方框描得又粗又黑。
+                         关态不描边，底色得自己立住：SwitchOff 这颗中性灰在白卡片上
+                         看得见，也不像输入框那样靠一圈边框才成立。 -->
+                    <Border x:Name="Track"
+                            Width="36" Height="20" CornerRadius="10"
+                            Background="{DynamicResource Manage.SwitchOff}"
                             VerticalAlignment="Center">
-                      <Path x:Name="Check"
-                            Data="M 2.5 6 L 6 9.5 L 11.5 3.5"
-                            Stroke="{DynamicResource Manage.Text}"
-                            StrokeThickness="1.8"
-                            StrokeStartLineCap="Round"
-                            StrokeEndLineCap="Round"
-                            Stretch="None"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Visibility="Collapsed" />
+                      <!-- 滑块。位置和颜色同时表示状态：关是左边一颗灰的（叠在空轨道上），
+                           开是右边一颗深的（叠在绿轨道上）。深色滑块在两档里都成立：
+                           浅色下是近黑，深色下是近白。 -->
+                      <Border x:Name="Knob"
+                              Width="16" Height="16" CornerRadius="8"
+                              Background="{DynamicResource Manage.DimText}"
+                              HorizontalAlignment="Left"
+                              VerticalAlignment="Center"
+                              Margin="3,0,0,0" />
                     </Border>
                     <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
                   </StackPanel>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsChecked" Value="True">
-                      <Setter TargetName="Check" Property="Visibility" Value="Visible" />
-                      <Setter TargetName="Box" Property="Background" Value="{DynamicResource Manage.Accent}" />
-                      <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Manage.DimText}" />
-                    </Trigger>
+                    <!-- 悬停写在前面：同一个属性上后写的触发器赢。提示落在滑块上：
+                         关态那颗灰的会变成开态的深色，等于预览一下"打开"；
+                         开态本来就是这个色，所以悬停不再变化。 -->
                     <Trigger Property="IsMouseOver" Value="True">
-                      <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Manage.DimText}" />
+                      <Setter TargetName="Knob" Property="Background" Value="{DynamicResource Manage.Text}" />
+                    </Trigger>
+                    <Trigger Property="IsChecked" Value="True">
+                      <Setter TargetName="Track" Property="Background" Value="{DynamicResource Manage.SwitchOn}" />
+                      <Setter TargetName="Knob" Property="Background" Value="{DynamicResource Manage.Text}" />
+                      <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
+                      <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0" />
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -152,8 +162,10 @@ internal sealed class ManageWindow : Window
                           Background="{TemplateBinding Background}"
                           BorderBrush="{TemplateBinding BorderBrush}"
                           BorderThickness="1">
+                    <!-- 不在这里接 Padding：TextBoxBase 已经把 Padding 传给内容宿主了，
+                         再接一次就是上下各叠两倍（实测 39 高，比同一个卡片里的下拉框高出 12），
+                         整张卡片就出现三种控件高度。让它只吃一次 → 29 高，与下拉框齐平。 -->
                     <ScrollViewer x:Name="PART_ContentHost"
-                                  Margin="{TemplateBinding Padding}"
                                   VerticalAlignment="Center" />
                   </Border>
                   <ControlTemplate.Triggers>
@@ -174,7 +186,8 @@ internal sealed class ManageWindow : Window
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
             <Setter Property="Background" Value="{DynamicResource Manage.Input}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Manage.Border}" />
-            <Setter Property="Padding" Value="10,5" />
+            <!-- 竖直 6 而不是 5：下拉框与输入框并排，两者得一样高（都是 29）。 -->
+            <Setter Property="Padding" Value="10,6" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
@@ -366,6 +379,9 @@ internal sealed class ManageWindow : Window
         Left = area.Left + ((area.Width - Width) / 2);
         Top = area.Top + ((area.Height - Height) / 2);
     }
+
+    /// <summary>当前停在哪一页。唤起管理窗时用它保持原样，而不是每次弹回书架。</summary>
+    public ManagePage CurrentPage => _currentPage;
 
     public void ShowPage(ManagePage page)
     {

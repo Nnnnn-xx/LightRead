@@ -6,6 +6,13 @@ namespace LightRead.App.Interop;
 internal enum HotkeyAction
 {
     MasterSwitch,
+
+    /// <summary>
+    /// 唤起管理窗。与总开关同级：阅读窗藏着的时候也得能按——管理窗不在任务栏，
+    /// 没有全局热键就只能靠再启动一次 exe 把它找回来。
+    /// 总开关关闭时由 AppHost 挡下来。
+    /// </summary>
+    ManageWindow,
     PreviousPage,
     NextPage,
     PreviousChapter,
@@ -16,8 +23,9 @@ internal enum HotkeyAction
 }
 
 /// <summary>
-/// 五个全局快捷键。跑在一个隐藏的消息窗口上，所以跟两个可见窗口是不是显示着完全无关——
-/// 总开关在窗口藏起来、总开关关闭的时候也必须能按，否则就打不回来了。
+/// 六个全局快捷键。跑在一个隐藏的消息窗口上，所以跟两个可见窗口是不是显示着完全无关——
+/// 总开关与管理窗两个是常驻的：一个能把被关掉的阅读窗放回来，
+/// 一个能把不在任务栏的管理窗叫回来。
 /// </summary>
 internal sealed class HotkeyManager : IDisposable
 {
@@ -63,6 +71,7 @@ internal sealed class HotkeyManager : IDisposable
 
         var failures = new List<string>();
         Bind(HotkeyAction.MasterSwitch, behavior.MasterSwitchHotkey, failures);
+        Bind(HotkeyAction.ManageWindow, behavior.ManageWindowHotkey, failures);
         Bind(HotkeyAction.PreviousPage, behavior.PreviousPageHotkey, failures);
         Bind(HotkeyAction.NextPage, behavior.NextPageHotkey, failures);
         Bind(HotkeyAction.PreviousChapter, behavior.PreviousChapterHotkey, failures);
@@ -75,7 +84,7 @@ internal sealed class HotkeyManager : IDisposable
 
     /// <summary>
     /// 翻页翻章那几个只在阅读窗可见的时候拿在手上——否则它们会在你根本没阅读的时候
-    /// 抢走系统里的按键。总开关永远注册着。
+    /// 抢走系统里的按键。总开关与管理窗不在这里面：它们永远注册着。
     /// </summary>
     public void SetNavigationEnabled(bool enabled)
     {
@@ -147,6 +156,7 @@ internal sealed class HotkeyManager : IDisposable
     {
         var text = action switch
         {
+            HotkeyAction.ManageWindow => behavior.ManageWindowHotkey,
             HotkeyAction.PreviousPage => behavior.PreviousPageHotkey,
             HotkeyAction.NextPage => behavior.NextPageHotkey,
             HotkeyAction.PreviousChapter => behavior.PreviousChapterHotkey,
@@ -214,6 +224,7 @@ internal sealed class HotkeyManager : IDisposable
     private static string Describe(HotkeyAction action) => action switch
     {
         HotkeyAction.MasterSwitch => "总开关",
+        HotkeyAction.ManageWindow => "管理窗",
         HotkeyAction.PreviousPage => "上一页",
         HotkeyAction.NextPage => "下一页",
         HotkeyAction.PreviousChapter => "上一章",

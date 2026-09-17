@@ -10,6 +10,13 @@ publish*/
 *.user
 *.suo
 
+# AI 工具产物：GitNexus 索引、Claude Code 技能目录，以及两份智能体约束文件。
+# 都留在工作区里给智能体读，但不跟着提交；仓库内容以 CONTEXT.md 和 README.md 为准。
+.claude/
+.gitnexus/
+AGENTS.md
+CLAUDE.md
+
 # 运行时产物：config.json 与 exe 同目录，里面有服务端地址和阅读进度
 config.json
 config.json.bak

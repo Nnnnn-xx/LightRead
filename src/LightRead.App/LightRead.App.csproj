@@ -3,11 +3,13 @@
   <PropertyGroup>
     <ApplicationIcon>..\..\assets\lightread.ico</ApplicationIcon>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net9.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>LightRead</AssemblyName>
+    <!-- 发版时改这里：exe 属性里的版本跟着它走，跟 release 的 tag 对齐。 -->
+    <Version>1.1.0</Version>
     <RootNamespace>LightRead.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
