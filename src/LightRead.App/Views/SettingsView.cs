@@ -315,7 +315,13 @@ internal sealed class SettingsView : Grid
         foreach (var rule in TxtTocRuleSet.BuiltInRules.Where(r => r.HasPattern))
         {
             var check = new CheckBox();
-            rules.Children.Add(CheckRow(
+
+            // 规则名和它的示例是一件事：示例紧贴自己的名字，整条规则之间才留距离。
+            // 量过（把这两块照原样搭出来，读真实排版后的 y 偏移）：名字文字到示例 10.4px，
+            // 示例到下一条的名字 22.4px，比值 2.15；原来这两头是 14.4 对 6.4——正好反着，
+            // 所以示例看上去像下一条规则的。
+            var entry = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            entry.Children.Add(CheckRow(
                 rule.Name,
                 check,
                 () => _host.IsTocRuleEnabled(rule.Id),
@@ -324,9 +330,10 @@ internal sealed class SettingsView : Grid
 
             if (rule.Example is { Length: > 0 } example)
             {
-                // 示例里可能带换行，摊平了才不会被挤成两行。
-                rules.Children.Add(Hint($"　例：{example.Replace("\n", " / ")}"));
+                entry.Children.Add(Example(example));
             }
+
+            rules.Children.Add(entry);
         }
 
         page.Children.Add(Card(rules));
@@ -692,6 +699,20 @@ internal sealed class SettingsView : Grid
         FontSize = 12,
         TextWrapping = TextWrapping.Wrap,
         Margin = new Thickness(0, 4, 0, 0),
+    };
+
+    /// <summary>
+    /// 规则名底下那行示例。它不是一条独立的提示，而是那条规则的一部分——所以它紧贴自己的名字
+    /// （上面的距离全靠上面那行的 4px，自己不再加），缩进到名字文字下面，
+    /// 而它与下一条规则之间的距离交给外面那一块。
+    /// </summary>
+    private TextBlock Example(string example) => new()
+    {
+        Text = $"例：{example.Replace("\n", " / ")}",
+        Foreground = Dim,
+        FontSize = 12,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(16, 0, 0, 0),
     };
 
     private StackPanel Row(string label)
