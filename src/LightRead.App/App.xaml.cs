@@ -51,7 +51,17 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _host?.FlushProgress();
+        // FlushProgress 只是「临走再尽力回传一次进度」。它若要失败，也绝不能让后面的 Dispose 被跳过——
+        // 那里面摘的是全局鼠标钩子，漏摘的后果是全机器的鼠标都卡在它的超时上。
+        try
+        {
+            _host?.FlushProgress();
+        }
+        catch (Exception ex)
+        {
+            LogCrash(ex);
+        }
+
         _host?.Dispose();
         _activateWait?.Unregister(null);
         _activateSignal?.Dispose();

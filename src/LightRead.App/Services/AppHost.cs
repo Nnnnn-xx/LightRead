@@ -699,33 +699,41 @@ internal sealed class AppHost : IDisposable
         {
             return;
         }
-        // 应用正在退出时不要 Show()：WPF 已经在逐个关窗口，此时 Show 会抛
-        // InvalidOperationException（"关闭窗口后，无法设置可见性…"），
-        // 把一次正常退出变成一条崩溃日志。退出流程不需要再同步可见性。
+        // 应用已经在退出时不要再 Show()。这道守卫只盖得住「退出已经走到置位那一步之后」——
+        // 关窗口那一段它拦不住：Application.Shutdown() 是先逐个关窗口、再置这个标志的。
         if (Application.Current?.Dispatcher.HasShutdownStarted == true)
         {
             return;
         }
 
-
-
-
-
         var shouldBeVisible = _visibility.Visibility != ReadingVisibility.Hidden;
 
-        if (shouldBeVisible)
+        try
         {
-            if (!_reading.IsVisible)
+            if (shouldBeVisible)
             {
-                _reading.Show();
+                if (!_reading.IsVisible)
+                {
+                    _reading.Show();
+                }
+            }
+            else if (_reading.IsVisible)
+            {
+                CaptureSummonRect();
+                PersistAnchor();
+                RequestProgressWrite(force: true);
+                _reading.Hide();
             }
         }
-        else if (_reading.IsVisible)
+        catch (InvalidOperationException)
         {
-            CaptureSummonRect();
-            PersistAnchor();
-            RequestProgressWrite(force: true);
-            _reading.Hide();
+            // 阅读窗已经关掉了，也就是正在退出——这时候没有可见性可同步。
+            // 关键是不能放它逃出去：退出路径上的未处理异常会打断 DoShutdown，于是 OnExit
+            // 不跑、_host.Dispose() 不跑，那把**全局低级鼠标钩子**就一直挂着，
+            // 而本进程已经不再泵消息，全机器的鼠标都会卡在钩子的超时上。
+            // 2026-09-17 的 crash.log 就是这个：ManageWindow.OnClosing → CloseManage
+            // → 对着已经被 DoShutdown 关掉的阅读窗 Show()。
+            return;
         }
 
         _hotkeys.SetNavigationEnabled(shouldBeVisible);
@@ -1372,6 +1380,11 @@ internal sealed class AppHost : IDisposable
 
     public void RequestExit()
     {
+        // 先把全局鼠标钩子摘掉。它是整个伪装面里唯一会影响**别的程序**的东西：只要它还挂着
+        // 而本进程又不再泵消息，全机器的鼠标就都会卡在它的超时上。退出这一路万一再出别的问题，
+        // 至少不会把别人的鼠标拖住。（Dispose 里还会再摘一次，它是幂等的。）
+        _mouse?.Dispose();
+
         PersistAnchor();
         FlushProgress();
         Application.Current.Shutdown();
