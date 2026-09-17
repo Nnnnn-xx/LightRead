@@ -91,9 +91,9 @@ public sealed class ReaderSession
 
     public int ChapterIndex { get; private set; }
 
-    public int ChapterRawOffset { get; private set; }
+    private int ChapterRawOffset { get; set; }
 
-    public IReadOnlyList<TextPage> Pages { get; private set; } = [];
+    private IReadOnlyList<TextPage> Pages { get; set; } = [];
 
     /// <summary>
     /// 给定章节标题，返回它在章节首页占几行正文。由界面层赋值——只有它能真正
@@ -107,8 +107,6 @@ public sealed class ReaderSession
     public int PageIndex { get; private set; }
 
     public ReadingAnchor Anchor => new(ChapterIndex, ChapterRawOffset);
-
-    public string DisplayText => _sanitized.Display;
 
     public bool HasBook => CurrentBook is not null;
 

@@ -1068,12 +1068,6 @@ internal sealed class AppHost : IDisposable
         RequestProgressWrite(force: false);
     }
 
-    public void RefreshReadingPage()
-    {
-        _reading?.RenderPage();
-        _reading?.MaybeShowOnboarding();
-    }
-
     // ---- 进度 ----
 
     public void PersistAnchor()
@@ -1227,12 +1221,9 @@ internal sealed class AppHost : IDisposable
     public Task<LegadoResult<byte[]>> FetchCoverAsync(string coverUrl) =>
         SourceFor(coverUrl).GetCoverAsync(coverUrl);
 
-    public Task<LegadoResult<IReadOnlyList<Chapter>>> FetchChaptersAsync(string bookUrl) =>
-        SourceFor(bookUrl).GetChapterListAsync(bookUrl);
-
     /// <summary>
-    /// 按书籍地址挑书源。本地书库认得的地址归本地，其余归 web——
-    /// 封面与目录这两条路都从这里走，免得把书库里那本拿去问服务端。
+    /// 按书籍地址挑书源。这条路现在只服务封面：本地书库认得的地址归本地，其余归 web，
+    /// 免得把书库里那本拿去问服务端。（目录不走这里——那一趟是 ReaderSession 直接问书源。）
     /// </summary>
     private IBookSource SourceFor(string bookUrl) =>
         _localSource.Contains(bookUrl) ? _localSource : _webSource;

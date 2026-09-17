@@ -59,13 +59,6 @@ internal sealed class ManagePalette
 
     public SolidColorBrush SwitchOn { get; } = new();
 
-    public bool IsLight { get; private set; } = true;
-
-    /// <summary>窗口标题栏用的 COLORREF（0x00BBGGRR）；深色模式下不该留一条白标题栏。</summary>
-    public int CaptionRef { get; private set; }
-
-    public int CaptionTextRef { get; private set; }
-
     // 资源键。样式与控件模板通过 DynamicResource 引用它们。
     public const string WindowKey = "Manage.Window";
     public const string SurfaceKey = "Manage.Surface";
@@ -112,8 +105,6 @@ internal sealed class ManagePalette
 
     public void Apply(bool light)
     {
-        IsLight = light;
-
         if (light)
         {
             Set(WindowBackground, 0xF3, 0xF3, 0xF3);
@@ -153,11 +144,6 @@ internal sealed class ManagePalette
             Set(SwitchOn, 0x4C, 0x8F, 0x5C);
             CurrentChapter.Color = Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF);
         }
-
-        var caption = WindowBackground.Color;
-        CaptionRef = (caption.B << 16) | (caption.G << 8) | caption.R;
-        var captionText = Text.Color;
-        CaptionTextRef = (captionText.B << 16) | (captionText.G << 8) | captionText.R;
     }
 
     /// <summary>读系统的"应用使用浅色主题"。读不到就按浅色算，那是 Windows 的默认。</summary>

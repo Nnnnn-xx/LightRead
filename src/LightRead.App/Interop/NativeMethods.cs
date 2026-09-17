@@ -109,11 +109,6 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
 
-    [DllImport("user32.dll")]
-    public static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -277,20 +272,6 @@ internal static class NativeMethods
         SetAttribute(handle, DwmwaWindowCornerPreference, rounded ? DwmwaCornerRound : DoNotRound);
         SetAttribute(handle, DwmwaBorderColor, DwmwaColorNone);
         SetAttribute(handle, DwmwaCaptionColor, backgroundRef);
-    }
-
-    private const int DwmwaTextColor = 36;
-
-    /// <summary>把标题栏染成和窗口一致。深色模式下留一条白标题栏会很突兀。</summary>
-    public static void SetCaptionColors(IntPtr handle, int captionRef, int textRef)
-    {
-        if (handle == IntPtr.Zero)
-        {
-            return;
-        }
-
-        SetAttribute(handle, DwmwaCaptionColor, captionRef);
-        SetAttribute(handle, DwmwaTextColor, textRef);
     }
 
     private static void SetAttribute(IntPtr handle, int attribute, int value)

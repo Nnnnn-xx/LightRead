@@ -310,7 +310,6 @@ internal sealed class ManageWindow : Window
     private readonly Grid _contentHost = new();
     private readonly BookshelfView _bookshelf;
     private readonly SettingsView _settings;
-    private readonly Dictionary<ManagePage, Button> _tabs = new();
     private StackPanel? _captionButtons;
     private ManagePage _currentPage = ManagePage.Bookshelf;
     private readonly TextBlock _pageTitle = new();
@@ -400,11 +399,6 @@ internal sealed class ManageWindow : Window
             // 切到书架就顺手读一次。以前刷新只在"从别处打开书架"那条路径上做，
             // 直接点标签切过来看到的是一张从没加载过的空列表。
             _ = _bookshelf.RefreshAsync();
-        }
-
-        foreach (var (key, button) in _tabs)
-        {
-            ApplyTabState(button, key == page);
         }
     }
 
@@ -619,18 +613,6 @@ internal sealed class ManageWindow : Window
         grid.Children.Add(actions);
 
         return grid;
-    }
-
-
-
-
-
-    /// <summary>选中的那一栏填一层浅底、没选中的透明——比下划线更像标签页。</summary>
-    private void ApplyTabState(Button button, bool selected)
-    {
-        button.Background = selected ? _palette.CurrentChapter : Brushes.Transparent;
-        button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
-        button.Opacity = selected ? 1.0 : 0.72;
     }
 
     /// <summary>

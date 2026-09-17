@@ -32,8 +32,6 @@ internal sealed class MouseHook : IDisposable
     /// <summary>右键按下。取色时用它取消；返回 true 表示吞掉这次点击。</summary>
     public Func<int, int, bool>? RightButtonDown { get; set; }
 
-    public bool IsInstalled => _handle != IntPtr.Zero;
-
     public void Install()
     {
         if (_handle != IntPtr.Zero)
