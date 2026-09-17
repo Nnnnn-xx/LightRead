@@ -82,3 +82,7 @@ tools/IconGen               图标生成器
 assets/                     图标源文件与 .ico
 CONTEXT.md                  术语表
 ```
+
+## 致谢
+
+[gedoor/legado](https://github.com/gedoor/legado) —— 开源阅读项目。本项目的 Legado 服务端对接（书架、目录、正文、进度写回）依据它的接口与数据结构实现，感谢作者 gedoor 与所有贡献者。
