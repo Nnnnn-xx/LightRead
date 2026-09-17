@@ -16,6 +16,7 @@ publish*/
 .gitnexus/
 AGENTS.md
 CLAUDE.md
+docs/
 
 # 运行时产物：config.json 与 exe 同目录，里面有服务端地址和阅读进度
 config.json
