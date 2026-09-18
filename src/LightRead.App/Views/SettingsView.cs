@@ -274,6 +274,7 @@ internal sealed class SettingsView : Grid
         }));
         misc.Children.Add(row);
         misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
+        misc.Children.Add(Hint($"阅读记录：{_host.ProgressPath}"));
         page.Children.Add(Card(misc));
 
         return page;

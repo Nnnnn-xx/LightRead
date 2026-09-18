@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LightRead.Core.Library;
-using LightRead.Core.Progress;
 
 namespace LightRead.Core.Config;
 
@@ -154,22 +153,9 @@ public sealed record BehaviorConfig
 
     public bool HasSeenOnboarding { get; init; }
 
-    public string? LastBookUrl { get; init; }
-
-    /// <summary>按书籍地址记的阅读锚点。</summary>
-    public Dictionary<string, ReadingAnchor> Positions { get; init; } = new(StringComparer.Ordinal);
-
-    /// <summary>
-    /// 上面每个锚点是什么时候写的（Unix 毫秒），键与 <see cref="Positions"/> 一致。
-    ///
-    /// 单独一份而不是并进锚点里，是为了让旧 config.json 直接可用：旧文件没有这一份，
-    /// 那些位置就是「时间未知」——时间未知一律让服务端那份赢（见 ReadingPositionRestore）。
-    /// </summary>
-    public Dictionary<string, long> PositionTimes { get; init; } = new(StringComparer.Ordinal);
-
     /// <summary>
     /// 按书籍地址记的目录规则指定（规则号）。没记就是「交回自动挑选」——
-    /// 和 <see cref="Positions"/> 一样按书籍地址索引，本地书用它的合成标识当键。
+    /// 和阅读记录里的 positions 一样按书籍地址索引，本地书用它的合成标识当键。
     /// </summary>
     public Dictionary<string, long> TocRuleChoices { get; init; } = new(StringComparer.Ordinal);
 

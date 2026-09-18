@@ -41,7 +41,16 @@ internal sealed class AppHost : IDisposable
 
     private readonly ConfigStore _store;
 
+    private readonly ProgressStore _progressStore;
+
     private AppConfig _config;
+
+    /// <summary>
+    /// 阅读记录。与配置分开存、也分开写：翻一页就要落一次的那份数据，
+    /// 不该顺手把设置那个文件也整体重写一遍。
+    /// </summary>
+    private ReadingProgress _progress;
+
     private HttpClient _http;
     private LegadoClient _client;
     private IBookSource _webSource;
@@ -92,8 +101,14 @@ internal sealed class AppHost : IDisposable
 
     public AppHost()
     {
-        _store = new ConfigStore(ConfigStore.DefaultPath(Environment.ProcessPath ?? "LightRead.exe"));
+        // 两个文件都按 exe 所在目录定位：整个程序拷着走，配置、书库、阅读记录一起走。
+        var exePath = Environment.ProcessPath ?? "LightRead.exe";
+        _store = new ConfigStore(ConfigStore.DefaultPath(exePath));
         _config = _store.Load();
+
+        _progressStore = new ProgressStore(ProgressStore.DefaultPath(exePath));
+        _progress = _progressStore.Load();
+
         _http = BuildHttpClient(_config.Behavior.ServerAddress);
         _client = new LegadoClient(_http);
         _webSource = new LegadoBookSource(_client);
@@ -138,6 +153,9 @@ internal sealed class AppHost : IDisposable
 
     public string ConfigPath => _store.FilePath;
 
+    /// <summary>阅读记录那个文件的路径。与配置分开，所以设置页把它一起摆出来，免得用户找错文件。</summary>
+    public string ProgressPath => _progressStore.FilePath;
+
     /// <summary>
     /// 书库层面的一句话告知（目前只有「索引坏了、已经按文件重建」）。空串表示没什么要说的。
     /// </summary>
@@ -173,7 +191,7 @@ internal sealed class AppHost : IDisposable
 
         _visibility = new AutoHideStateMachine();
 
-        if (_config.Behavior.LastBookUrl is null)
+        if (_progress.LastBookUrl is null)
         {
             // 还没读过书：开管理窗到书架页。没有服务端地址也走这里——
             // 本地书是另一条路，地址空着不该把人挡在设置页外面。
@@ -316,17 +334,30 @@ internal sealed class AppHost : IDisposable
             pixelsPerDip);
     }
 
-    // ---- 配置写入 ----
+    // ---- 落盘 ----
 
-    /// <summary>配置写不进去（例如程序放在只读目录）时要让人看见，而不是以为存上了。</summary>
+    /// <summary>配置或阅读记录写不进去（例如程序放在只读目录）时要让人看见，而不是以为存上了。</summary>
     public bool LastSaveFailed { get; private set; }
 
     public string? LastSaveError { get; private set; }
 
     private void Persist()
     {
-        LastSaveFailed = !_store.Save(_config);
-        LastSaveError = LastSaveFailed ? _store.LastError : null;
+        NoteSaveResult(_store.Save(_config), _store.LastError);
+    }
+
+    private void PersistProgress()
+    {
+        NoteSaveResult(_progressStore.Save(_progress), _progressStore.LastError);
+    }
+
+    /// <summary>
+    /// 设置与阅读记录是两个文件，但失败只有一处要说（书架底部那一行），所以两边都汇到这一对字段上。
+    /// </summary>
+    private void NoteSaveResult(bool saved, string? error)
+    {
+        LastSaveFailed = !saved;
+        LastSaveError = saved ? null : error;
     }
 
     public void UpdateBehavior(BehaviorConfig behavior)
@@ -470,7 +501,7 @@ internal sealed class AppHost : IDisposable
         // 换了地址就等于换了一个书库：书架要重读，上次那本也要重新接上。
         _ = _manage?.RefreshBookshelfAsync();
 
-        if (_config.Behavior.LastBookUrl is not null)
+        if (_progress.LastBookUrl is not null)
         {
             _ = ResumeLastBookAsync();
         }
@@ -730,7 +761,7 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        if (_visibility.MasterSwitchOn && _visibility.Visibility == ReadingVisibility.Hidden && _config.Behavior.LastBookUrl is null)
+        if (_visibility.MasterSwitchOn && _visibility.Visibility == ReadingVisibility.Hidden && _progress.LastBookUrl is null)
         {
             // 还没选过书，唤起就开书架。
             OpenManage(ManagePage.Bookshelf);
@@ -981,7 +1012,7 @@ internal sealed class AppHost : IDisposable
 
     public async Task ResumeLastBookAsync()
     {
-        var target = _config.Behavior.LastBookUrl;
+        var target = _progress.LastBookUrl;
         if (target is null)
         {
             return;
@@ -1052,8 +1083,8 @@ internal sealed class AppHost : IDisposable
         // 本地书只在本机。这条规则写反过两次，两次都丢了进度，所以它留在 Core 里能自动验。
         var (anchor, posMapper) = ReadingPositionRestore.For(
             entry,
-            _config.Behavior.Positions,
-            _config.Behavior.PositionTimes);
+            _progress.Positions,
+            _progress.PositionTimes);
 
         await OpenBookAsync(entry, anchor, posMapper);
     }
@@ -1097,7 +1128,6 @@ internal sealed class AppHost : IDisposable
         }
 
         ShowReadingMessage(null);
-        UpdateBehavior(_config.Behavior with { LastBookUrl = book.BookUrl });
         PersistAnchor();
 
         CloseManage();
@@ -1174,7 +1204,7 @@ internal sealed class AppHost : IDisposable
         IReadOnlyList<LocalChapter> after,
         string migrationFailedMessage)
     {
-        var anchor = _config.Behavior.Positions.TryGetValue(book.BookUrl, out var saved)
+        var anchor = _progress.Positions.TryGetValue(book.BookUrl, out var saved)
             ? saved
             : _session.Anchor;
         var migrated = ReadingPositionMigration.Migrate(before, after, anchor);
@@ -1241,24 +1271,46 @@ internal sealed class AppHost : IDisposable
     public void PersistAnchor()
     {
         var book = _session.CurrentBook;
-        // 一个字都还没读进来时锚点是 (0,0) 这个默认值，不是用户的位置——
-        // 拿它落盘会把本机存的那条（还读得到的）位置盖掉。
-        if (book is null || !_session.HasPosition)
+        if (book is null)
         {
             return;
         }
 
-        var positions = new Dictionary<string, ReadingAnchor>(_config.Behavior.Positions, StringComparer.Ordinal)
+        // 一个字都还没读进来时锚点是 (0,0) 这个默认值，不是用户的位置——拿它落盘会把本机存的
+        // 那条（还读得到的）位置盖掉。但「上次读的是哪本」不受这条限制：正文还没回来也要记住，
+        // 下次启动才接得回去。
+        if (!_session.HasPosition)
+        {
+            PersistLastBook(book.BookUrl);
+            return;
+        }
+
+        var positions = new Dictionary<string, ReadingAnchor>(_progress.Positions, StringComparer.Ordinal)
         {
             [book.BookUrl] = _session.Anchor,
         };
         // 时间与位置一起写：它是「这份位置是什么时候记下的」，打开时靠它判谁更新（见 ReadingPositionRestore）。
-        var times = new Dictionary<string, long>(_config.Behavior.PositionTimes, StringComparer.Ordinal)
+        var times = new Dictionary<string, long>(_progress.PositionTimes, StringComparer.Ordinal)
         {
             [book.BookUrl] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
 
-        UpdateBehavior(_config.Behavior with { Positions = positions, PositionTimes = times, LastBookUrl = book.BookUrl });
+        // 只落阅读记录这一份文件。以前这里顺手把整份配置也重写了一遍——用户的设置就在那个文件里，
+        // 于是「一边读书一边改设置」的改动，最多十几秒之后就被这一行盖掉。
+        _progress = _progress with { Positions = positions, PositionTimes = times, LastBookUrl = book.BookUrl };
+        PersistProgress();
+    }
+
+    /// <summary>只更新「上次读的是哪本」。值没变就不写——心跳那条路会反复走到这里。</summary>
+    private void PersistLastBook(string bookUrl)
+    {
+        if (_progress.LastBookUrl == bookUrl)
+        {
+            return;
+        }
+
+        _progress = _progress with { LastBookUrl = bookUrl };
+        PersistProgress();
     }
 
     /// <summary>翻页与隐藏都从这儿过一道；非强制时受节流限制，强制时立刻发。</summary>
@@ -1370,8 +1422,8 @@ internal sealed class AppHost : IDisposable
 
         var (anchor, posMapper) = ReadingPositionRestore.For(
             entry,
-            _config.Behavior.Positions,
-            _config.Behavior.PositionTimes);
+            _progress.Positions,
+            _progress.PositionTimes);
 
         // 选中的不是服务端那份，说明本机这份写得更新：只说服务端停在哪，不动位置。
         if (anchor.ChapterIndex != entry.Book.DurChapterIndex)
@@ -1459,10 +1511,10 @@ internal sealed class AppHost : IDisposable
         _progressWriteInFlight = true;
         try
         {
-            // 时间用「这次回传携带的位置是什么时候在 config 里记下的」，不是「现在」：两边同一个口径，
-            // 比时间才比得出「谁最近读过」（见 ReadingPositionRestore）。查不到（旧 config 留下的位置、
+            // 时间用「这次回传携带的位置是什么时候在 progress.json 里记下的」，不是「现在」：两边同一个口径，
+            // 比时间才比得出「谁最近读过」（见 ReadingPositionRestore）。查不到（旧版 config 搬过来的位置、
             // 或换地址那种不落盘的回传）就退回现在——总比发个 0 把服务端的时间戳抹掉好。
-            var stamp = _config.Behavior.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
+            var stamp = _progress.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
                 ? recorded
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
@@ -1573,12 +1625,12 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>
-    /// 本地书的进度存在本机配置里，不在书籍模型上。书架那行要显示「读到第几章」，
+    /// 本地书的进度存在本机的阅读记录里，不在书籍模型上。书架那行要显示「读到第几章」，
     /// 所以打开书架时把它填回去。
     /// </summary>
     private async Task<Book> WithLocalProgressAsync(Book book)
     {
-        if (!_config.Behavior.Positions.TryGetValue(book.BookUrl, out var anchor))
+        if (!_progress.Positions.TryGetValue(book.BookUrl, out var anchor))
         {
             return book;
         }
@@ -1628,22 +1680,24 @@ internal sealed class AppHost : IDisposable
         }
 
         // 位置与规则指定都按书籍地址记，书没了就该一起清掉——留着就是指向空书的孤儿记录。
-        var positions = new Dictionary<string, ReadingAnchor>(_config.Behavior.Positions, StringComparer.Ordinal);
+        var positions = new Dictionary<string, ReadingAnchor>(_progress.Positions, StringComparer.Ordinal);
         positions.Remove(key);
 
-        var times = new Dictionary<string, long>(_config.Behavior.PositionTimes, StringComparer.Ordinal);
+        var times = new Dictionary<string, long>(_progress.PositionTimes, StringComparer.Ordinal);
         times.Remove(key);
 
         var choices = new Dictionary<string, long>(_config.Behavior.TocRuleChoices, StringComparer.Ordinal);
         choices.Remove(key);
 
-        UpdateBehavior(_config.Behavior with
+        _progress = _progress with
         {
             Positions = positions,
             PositionTimes = times,
-            TocRuleChoices = choices,
-            LastBookUrl = _config.Behavior.LastBookUrl == key ? null : _config.Behavior.LastBookUrl,
-        });
+            LastBookUrl = _progress.LastBookUrl == key ? null : _progress.LastBookUrl,
+        };
+        PersistProgress();
+
+        UpdateBehavior(_config.Behavior with { TocRuleChoices = choices });
 
         if (_session.CurrentBook?.BookUrl == key)
         {

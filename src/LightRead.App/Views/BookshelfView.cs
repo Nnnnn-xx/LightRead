@@ -189,14 +189,14 @@ internal sealed class BookshelfView : Grid
     /// </summary>
     private void UpdateStatus()
     {
-        // 配置写不进去排在最前面：那是唯一一种「界面一切正常、但你改什么都不会留下」的状态。
+        // 配置或阅读记录写不进去排在最前面：那是唯一一种「界面一切正常、但你改什么都不会留下」的状态。
         // 这条提示原来住在设置页服务端那一栏里，那一栏搬走之后它就没地方待了——
         // 放在书架页比原来更好：这里是人一进来就看得见的地方。
         var saveFailed = _host.LastSaveFailed;
 
         if (saveFailed)
         {
-            _status.Text = $"配置写入失败：{_host.LastSaveError}";
+            _status.Text = $"写入失败：{_host.LastSaveError}";
         }
         // 其次是索引重建那句话：用户刚经历「书全不见了」，这一句是他唯一能看到的解释。
         else if (_host.LibraryNote.Length > 0)

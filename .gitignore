@@ -24,8 +24,10 @@ AGENTS.md
 CLAUDE.md
 docs/
 
-# 运行时产物：config.json 与 exe 同目录，里面有服务端地址和阅读进度
+# 运行时产物：exe 同目录下的设置与阅读记录，以及读坏了的文件留下的副本
 config.json
+progress.json
+*.corrupt
 config.json.bak
 crash.log
 diag.txt
