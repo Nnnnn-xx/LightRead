@@ -1296,7 +1296,7 @@ internal sealed class AppHost : IDisposable
         };
 
         // 只落阅读记录这一份文件。以前这里顺手把整份配置也重写了一遍——用户的设置就在那个文件里，
-        // 于是「一边读书一边改设置」的改动，最多十几秒之后就被这一行盖掉。
+        // 于是「一边读书一边改设置」的改动，翻下一页就被这一行盖掉。
         _progress = _progress with { Positions = positions, PositionTimes = times, LastBookUrl = book.BookUrl };
         PersistProgress();
     }

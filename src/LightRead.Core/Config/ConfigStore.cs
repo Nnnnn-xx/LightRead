@@ -7,7 +7,7 @@ namespace LightRead.Core.Config;
 /// 这里<b>只装设置</b>：阅读记录（positions / positionTimes / lastBookUrl）搬去了 progress.json，
 /// 见 <see cref="LightRead.Core.Progress.ReadingProgress"/>。理由是那两份数据的性子正相反——
 /// 这份是给人手改、改一次管很久的，那份是机器写的、翻一页就要整体重写一次。混在一个文件里，
-/// 用户手动改完设置十几秒后就会被覆盖，而文件里任何一处 JSON 坏了又会把设置和进度一起赔掉。
+/// 用户手动改完设置后翻一页就会被覆盖，而文件里任何一处 JSON 坏了又会把设置和进度一起赔掉。
 /// </summary>
 public sealed class ConfigStore
 {
