@@ -22,14 +22,14 @@ namespace LightRead.App.Services;
 internal sealed class AppHost : IDisposable
 {
     /// <summary>
-    /// 翻页那条路上两枪之间至少隔多久。它只限翻页——隐藏、退出、换地址、菜单里那颗「上传进度」
+    /// 翻页那条路上两次回传之间至少隔多久。它只限翻页——隐藏、退出、换地址、菜单里那颗「上传进度」
     /// 都不经过它。
     /// </summary>
     private static readonly TimeSpan ProgressThrottle = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// 心跳周期：每这么久看一次位置有没有变动，变过就补一枪。与节流窗同长（都 15 秒）是故意的——
-    /// 两个数一起决定「服务端那份最多晚多久」：翻页等节流、被吞掉的最后一枪等心跳。
+    /// 心跳周期：每这么久看一次位置有没有变动，变过就补发一次。与节流窗同长（都 15 秒）是故意的——
+    /// 两个数一起决定「服务端那份最多晚多久」：翻页等节流、被吞掉的那一次回传等心跳。
     /// </summary>
     private static readonly TimeSpan ProgressHeartbeat = TimeSpan.FromSeconds(15);
 
@@ -73,16 +73,16 @@ internal sealed class AppHost : IDisposable
     private Point32 _lastClickPoint;
     private DateTime _lastProgressWrite = DateTime.MinValue;
 
-    /// <summary>上一枪成功发出去的是哪本书的哪个位置。心跳靠它判「有没有变动」，也靠它不重发同一个位置。</summary>
+    /// <summary>上次成功回传出去的是哪本书的哪个位置。心跳靠它判「有没有变动」，也靠它不重发同一个位置。</summary>
     private (string BookUrl, ReadingAnchor Anchor)? _lastSent;
 
-    /// <summary>正在飞的那一枪。心跳不叠着发——服务端卡着的时候（最坏 60 秒超时）会攒出一串同位置的请求。</summary>
+    /// <summary>正在进行的那次回传。心跳不叠着发——服务端卡着的时候（最坏 60 秒超时）会攒出一串同位置的请求。</summary>
     private bool _progressWriteInFlight;
 
     /// <summary>
-    /// 进度心跳：每 <see cref="ProgressHeartbeat"/> 看一次位置有没有变动，变过就落盘并补一枪。
+    /// 进度心跳：每 <see cref="ProgressHeartbeat"/> 看一次位置有没有变动，变过就落盘并补发一次。
     ///
-    /// 它<b>不走节流</b>那道闸（直接发，不问距上一枪多久）；与节流窗同一个长度是故意的——
+    /// 它<b>不走节流</b>那道闸（直接发，不问距上次回传多久）；与节流窗同一个长度是故意的——
     /// 服务端那份最多晚这么久。放在字段上而不是 Start() 里：回传的时机是这一层的职责。
     /// </summary>
     private readonly System.Windows.Threading.DispatcherTimer _progressTimer =
@@ -106,11 +106,11 @@ internal sealed class AppHost : IDisposable
         _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
-        // 回传的时机：翻页（受 15 秒节流）、心跳（每 15 秒一次，只在位置跟上一枪不同时才补）、
+        // 回传的时机：翻页（受 15 秒节流）、心跳（每 15 秒一次，只在位置跟上次回传不同时才补）、
         // 窗口隐藏（强制）、退出或换地址（强制，退出还等它落地）。
         //
-        // 以前那个跟节流窗同长的定时器是无条件发的：它跟节流一样「到点就发」，等于把翻页那一枪全吃掉。
-        // 现在这个带「跟上一枪比过没有」的判据，只补最后一枪，跟翻页那条路不重叠。
+        // 以前那个跟节流窗同长的定时器是无条件发的：它跟节流一样「到点就发」，等于把翻页那次回传全吃掉。
+        // 现在这个带「跟上次回传比过没有」的判据，只补那一次，跟翻页那条路不重叠。
         _progressTimer.Tick += (_, _) => TickProgress();
         _progressTimer.Start();
     }
@@ -451,7 +451,7 @@ internal sealed class AppHost : IDisposable
         _config = _config.WithBehavior(_config.Behavior with { ServerAddress = normalized });
         Persist();
 
-        // 换地址就等于把这台服务扔掉：先把手上的位置发给它（这一枪走的是旧连接）。
+        // 换地址就等于把这台服务扔掉：先把手上的位置发给它（这次回传走的是旧连接）。
         // 但这里不能等——旧地址多半正是刚发现不对的那个，在装着全局鼠标钩子的界面线程上等它，
         // 等的是全机器的鼠标。所以让它打完再释放旧连接：不等，也不提前把请求掐掉。
         var previous = _http;
@@ -1221,7 +1221,7 @@ internal sealed class AppHost : IDisposable
             _lastFailedAction = () => NavigateAsync(navigation);
             ShowReadingMessage(outcome.ErrorMessage);
 
-            // 手上这本不是本地书，说明这一枪是打向服务端的。
+            // 手上这本不是本地书，说明这次请求是打向服务端的。
             if (!IsLocalBook(_session.CurrentBook))
             {
                 NoteServerFailure(outcome.ErrorMessage);
@@ -1286,10 +1286,10 @@ internal sealed class AppHost : IDisposable
     /// </summary>
     public void FlushProgressAndWait() => FlushProgressAsync().Wait(ProgressFlushWait);
 
-    /// <summary>把当前位置立刻回传一次，并把这一枪交给调用方。</summary>
+    /// <summary>把当前位置立刻回传一次，并把这次回传的任务交给调用方。</summary>
     private Task FlushProgressAsync()
     {
-        // 同上：没读到过位置就没有可回传的东西。退出那一枪（FlushProgressAndWait）也走这里。
+        // 同上：没读到过位置就没有可回传的东西。退出时的那次回传（FlushProgressAndWait）也走这里。
         if (_session.CurrentBook is null || !_session.HasPosition)
         {
             return Task.CompletedTask;
@@ -1300,11 +1300,11 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>
-    /// 心跳：位置跟上一枪发出去的不一样就补一枪——先落盘（把时间刷成现在），再回传。
+    /// 心跳：位置跟上次回传出去的不一样就补发一次——先落盘（把时间刷成现在），再回传。
     ///
-    /// 补的是「最后一枪」：翻页那条路被节流吞掉的位置，如果用户接着不翻页、也不隐藏窗口，
-    /// 原本要等到隐藏或退出才发得出去。翻页那条路已经发过的位置不会再发（判据是同一份账），
-    /// 所以两条路不重叠；这一枪也不受节流控制——它本来就是「跳一次最多补一枪」。
+    /// 补的是「最后那一次」：翻页那条路被节流吞掉的位置，如果用户接着不翻页、也不隐藏窗口，
+    /// 原本要等到隐藏或退出才发得出去。翻页那条路已经发过的位置不会再发（判据是同一份记录），
+    /// 所以两条路不重叠；这次回传也不受节流控制——它本来就是「跳一次最多补发一次」。
     /// </summary>
     private void TickProgress()
     {
@@ -1320,7 +1320,7 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        // 上一枪还没落地就别叠。
+        // 上次回传还没落地就别叠。
         if (_progressWriteInFlight)
         {
             return;
@@ -1459,7 +1459,7 @@ internal sealed class AppHost : IDisposable
         _progressWriteInFlight = true;
         try
         {
-            // 时间用「这一枪携带的位置是什么时候在 config 里记下的」，不是「现在」：两边同一个口径，
+            // 时间用「这次回传携带的位置是什么时候在 config 里记下的」，不是「现在」：两边同一个口径，
             // 比时间才比得出「谁最近读过」（见 ReadingPositionRestore）。查不到（旧 config 留下的位置、
             // 或换地址那种不落盘的回传）就退回现在——总比发个 0 把服务端的时间戳抹掉好。
             var stamp = _config.Behavior.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
@@ -1761,7 +1761,7 @@ internal sealed class AppHost : IDisposable
         }
 
         // 「启动时的自动探测」和「恢复上次那本 web 书之前的探测」是同一件事，而且会同时发生。
-        // 共用一次在途请求：对同一个地址同时打两枪没有意义，还会让徽章闪。
+        // 共用一次在途请求：对同一个地址同时发两次请求没有意义，还会让徽章闪。
         if (_probeInFlight is { IsCompleted: false } flying)
         {
             return flying;

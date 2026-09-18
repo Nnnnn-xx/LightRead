@@ -107,7 +107,7 @@ public sealed partial class LegadoClient : ILegadoClient
             durChapterTime = progress.DurChapterTime,
             durChapterTitle = progress.DurChapterTitle,
         }, ProgressJsonOptions);
-        // ConfigureAwait(false)：退出时要在界面线程上有界地等这一枪（见 AppHost.FlushProgressAndWait），这条链不能回到界面线程。
+        // ConfigureAwait(false)：退出时要在界面线程上有界地等这次回传（见 AppHost.FlushProgressAndWait），这条链不能回到界面线程。
         var outcome = await SendAsync(
             SaveProgressPath,
             () => new HttpRequestMessage(HttpMethod.Post, SaveProgressPath)
@@ -181,7 +181,7 @@ public sealed partial class LegadoClient : ILegadoClient
     }
 
     /// <returns>
-    /// Retryable 为假表示「这一枪根本没可能发出去」：没配地址、端点被禁、客户端已释放。
+    /// Retryable 为假表示「这次请求根本没可能发出去」：没配地址、端点被禁、客户端已释放。
     /// 这些状态重试一万次也不会变，所以不进 <see cref="LegadoClientOptions.RetryDelays"/> 的退避。
     /// 服务端有回应的失败（含 5xx 与 isSuccess=false）仍然算可重试。
     /// </returns>
@@ -240,7 +240,7 @@ public sealed partial class LegadoClient : ILegadoClient
         }
         catch (ObjectDisposedException)
         {
-            // 改地址或程序退出时 _http 会被释放，这一枪就打不出去了。让它穿出这个方法，
+            // 改地址或程序退出时 _http 会被释放，这次请求就发不出去了。让它穿出这个方法，
             // 只会变成一个没人 await 的 Task 异常，一直挂到 GC 才在终结器线程上炸响
             // （crash.log 里那条就是这么来的）。当成一次普通失败收尾。
             return (false, default, "连接已中断，请重试", false);
