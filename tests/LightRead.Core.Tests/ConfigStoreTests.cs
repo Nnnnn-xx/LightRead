@@ -94,4 +94,23 @@ public sealed class ConfigStoreTests : IDisposable
         config.Save(new AppConfig { CurrentProfileName = "另一套" });
         Assert.Equal(new ReadingAnchor(9, 9), progress.Load().Positions["book://1"]);
     }
+
+    [Fact]
+    public void 默认不请求管理员权限()
+    {
+        // 「以管理员身份运行」必须是用户自己打钩的：清单里写 requireAdministrator 意味着每次启动
+        // 都弹一次 UAC，而这个程序平时并不需要管理员——只有要和以管理员身份运行的程序（比如游戏）
+        // 平级时才需要。默认打开就等于把一个 UAC 弹窗变成每个人的日常。
+        Assert.False(new AppConfig().Behavior.RunAsAdministrator);
+    }
+
+    [Fact]
+    public void 管理员权限开关能存能读()
+    {
+        var store = new ConfigStore(ConfigPath);
+        var config = new AppConfig();
+        store.Save(config.WithBehavior(config.Behavior with { RunAsAdministrator = true }));
+
+        Assert.True(store.Load().Behavior.RunAsAdministrator);
+    }
 }

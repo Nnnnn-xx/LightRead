@@ -1,48 +1,70 @@
 namespace LightRead.Core.Legado;
 
 /// <summary>
-/// 章内位置在两种下标空间之间的换算。
+/// 章内位置在两种下标空间之间的换算：本项目正文的「原始下标」↔ 服务端 <c>durChapterPos</c>。
 ///
-/// 服务端存在 <c>durChapterPos</c> 里的不是「正文的第几个字符」，而是<b>它自己排版之后的第几个字符</b>：
-/// 内联图片标签（实测有 base64 的，一张就上万字符）在它那边不占位置，一串换行只算一个。
-/// 参考实现两套阅读端都这么做——Android 端 <c>TextChapterLayout</c> 把图片摘成 0 个（小图留 1 个占位字符），
-/// web 端 <c>ChapterContent.vue</c> 先 <c>removeHiddenContent</c> 再按段累计。
-/// 我们这边正文一字不少地留在原始下标里（见 <see cref="Progress.ReadingAnchor"/>），
-/// 所以回传之前要换算过去，拿服务端存的位置打开也要换算回来——否则一张图之后的位置就全错了。
+/// 服务端那个数不是「正文的第几个字符」，而是<b>手机端排版之后那段文本里的第几个字符</b>
+/// （Legado 的 <c>TextChapterLayout.calcTextLinePosition</c>：<c>chapterPosition</c> 就是它那个
+/// <c>stringBuilder</c> 里的下标；<c>ReadBook</c> 把它存进 <c>durChapterPos</c>）。
+/// 那段排版文本与我们手上的正文有三处不同：
+/// <list type="number">
+/// <item>内联图片标签整段只占 <b>1</b> 个字符（text 样式是 <c>srcReplaceStr</c>、TEXT 样式是
+/// <c>reviewChar</c>、整图样式是一个空格），而标签本身可能有上千字符——实测有一章 66 张图、
+/// 正文 133860 字符，那边只有 2700 个字符。</item>
+/// <item>章标题排在正文之前，占「标题长度 + 它后面那个换行」个字符（<c>titleMode</c> 默认是显示标题）。</item>
+/// <item>段与段之间只有一个换行，空段被服务端丢掉了（<c>ContentProcessor.getContent</c> 先按 "\n" 拆、
+/// 再去掉空段，接口返回的是 <c>textList.joinToString("\n")</c>）。</item>
+/// </list>
 ///
-/// 已知的残余误差，都是有意的：
+/// 为什么按手机那把尺子：服务端只存这一个整数，<b>不记录它是谁写的</b>，而浏览器端（web 阅读页）与手机端
+/// 用的不是同一把尺子——浏览器把图片算 0 个字符、也不把标题算进去（<c>ChapterContent.vue</c> 的
+/// <c>chapterPos</c> 是逐段累计可见长度）。2026-09-18 实测一台服务端上三本带进度的书：它们的
+/// <c>durChapterPos</c> 全部落在段中间，而浏览器端只会写出「某段累计末端」，所以那些值是手机写的。
+/// 代价是浏览器端会反着偏「图片数 + 标题长度」个可见字符——一个整数、两个不兼容的空间，只能选一边。
+///
+/// 两个方向在「那段排版文本」上互为反函数：<see cref="ToServer"/>(<see cref="ToRaw"/>(s)) 恒等于 s。
+/// 图片整段只是一个位置，所以落在标签中间的下标会收敛到它的边界上（前面有字就是标签起点，
+/// 章首就是图片则是标签之后）——为什么这样收，看 <see cref="ToRaw"/> 里那句判断。
+///
+/// 已知残余，都是有意的：
 /// <list type="bullet">
-/// <item>Android 端小于 80px 的图会留 1 个占位字符，web 端一个都不留。这里按 web 端算，每张图最多差一个字。</item>
-/// <item>参考实现开了「段落规则」时正文本身会被改写（还会套一层 bubble span），
-/// 那种情况下两边本来就没有确定的对应关系，这里不去猜。</item>
+/// <item>标题按单行算。displayTitle 里含换行时，手机那边每个标题行都多占一个换行，这里不跟。</item>
+/// <item>手机隐藏了标题（<c>titleMode == 2</c>）时它的空间里没有标题，这里仍按有标题算，
+/// 会偏一个标题的长度。</item>
+/// <item>参考实现开「段落规则」时正文本身会被改写（还会套一层 bubble span），那种情况下两边没有确定的
+/// 对应关系，不去猜。</item>
 /// </list>
 /// </summary>
 public static class LegadoPosition
 {
-    /// <summary>原始正文下标 → 服务端要的那个下标。越界与空正文都夹在有效范围内。</summary>
-    public static int ToServer(string rawContent, int rawIndex)
+    /// <summary>原始正文下标 → 服务端要的那个下标。</summary>
+    /// <param name="rawContent">服务端返回的本章正文（<c>/getBookContent</c>，不含标题）。</param>
+    /// <param name="chapterTitle">本章标题。手机端把它排在正文之前，所以它占位置；没标题就是空串。</param>
+    /// <param name="rawIndex">正文里的原始下标。</param>
+    public static int ToServer(string? rawContent, string? chapterTitle, int rawIndex)
     {
+        var server = TitleWidth(chapterTitle);
         if (string.IsNullOrEmpty(rawContent) || rawIndex <= 0)
         {
-            return 0;
+            return server;
         }
 
         var limit = Math.Min(rawIndex, rawContent.Length);
-        var server = 0;
         var index = 0;
 
         while (index < limit)
         {
             if (IsImageTag(rawContent, index, out var tagEnd))
             {
-                // 图片整段不占位置——这正是两边差出来的那部分。
+                // 整段标签只占一个字符——这正是两边差出来的那部分。
+                server++;
                 index = tagEnd;
                 continue;
             }
 
             if (rawContent[index] == '\n')
             {
-                // 一串换行只算一个：web 端是 split(/\n+/)，Android 端每段末尾也只加一个。
+                // 一串换行只算一个：那边一段就是一个换行。
                 server++;
                 index++;
                 while (index < limit && rawContent[index] == '\n')
@@ -61,17 +83,25 @@ public static class LegadoPosition
     }
 
     /// <summary>
-    /// 服务端存的下标 → 原始正文下标。落在被摘掉的那段（图片、多余换行）里时往后靠，
-    /// 靠到下一个真实字符上——跟 web 端按累计长度找段落的取法一致，也不会落到标签中间。
+    /// 服务端存的下标 → 原始正文下标：要的是「累计到这个数」的那个原始下标，
+    /// 所以它正好是 <see cref="ToServer"/> 的反函数。图片整段只是一个位置，
+    /// 落在它中间的下标会收敛到标签的边界上。
     /// </summary>
-    public static int ToRaw(string rawContent, int serverOffset)
+    /// <param name="rawContent">服务端返回的本章正文（<c>/getBookContent</c>，不含标题）。</param>
+    /// <param name="chapterTitle">
+    /// 写这个位置的客户端当时用的标题。手机把它排在正文之前，所以解它也要用同一个标题长度；
+    /// 写这个数的那台设备把它一并存进了 <c>durChapterTitle</c>。
+    /// </param>
+    /// <param name="serverOffset">服务端存的 <c>durChapterPos</c>。</param>
+    public static int ToRaw(string? rawContent, string? chapterTitle, int serverOffset)
     {
-        if (string.IsNullOrEmpty(rawContent) || serverOffset <= 0)
+        var server = TitleWidth(chapterTitle);
+        if (string.IsNullOrEmpty(rawContent) || serverOffset <= server)
         {
+            // 落在标题里（或更靠前）就是正文开头——标题不在我们手上。
             return 0;
         }
 
-        var server = 0;
         var index = 0;
 
         while (index < rawContent.Length)
@@ -83,6 +113,7 @@ public static class LegadoPosition
 
             if (IsImageTag(rawContent, index, out var tagEnd))
             {
+                server++;
                 index = tagEnd;
                 continue;
             }
@@ -107,9 +138,16 @@ public static class LegadoPosition
     }
 
     /// <summary>
-    /// 认出一整段图片标签。跟参考实现两边对齐：web 端是 <c>/&lt;img\b[^&gt;]*&gt;/gi</c>，
-    /// Android 端 <c>AppPattern.imgPattern</c> 也认 <c>&lt;img …&gt;</c>（它多要求一个 src="…"，这里宽松一点）。
-    /// 没收尾的尖括号不当标签——跟清洗正文那边一个态度，别把普通正文里的尖括号吃掉。
+    /// 章标题在那段排版文本里占多宽：标题本身，加上它后面那个换行。
+    /// 标题为空时手机那边根本不会排标题行（<c>displayTitle.splitNotBlank("\n")</c> 出来是空的），所以是 0。
+    /// </summary>
+    private static int TitleWidth(string? chapterTitle) =>
+        string.IsNullOrEmpty(chapterTitle) ? 0 : chapterTitle.Length + 1;
+
+    /// <summary>
+    /// 认出一整段图片标签。跟参考实现的对齐：那边 <c>AppPattern.imgPattern</c> 要求 <c>src="…"</c>，
+    /// 这里宽松一点（只认 <c>&lt;img</c> 加边界），跟清洗正文那边一个口径。
+    /// 没收尾的尖括号不当标签——别把普通正文里的尖括号吃掉。
     /// </summary>
     private static bool IsImageTag(string rawContent, int start, out int end)
     {

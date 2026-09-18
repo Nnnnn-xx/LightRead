@@ -151,6 +151,16 @@ public sealed record BehaviorConfig
     /// <summary>阅读窗是否置顶。默认开——它本来就要压在其他窗口上面才藏得住。</summary>
     public bool AlwaysOnTop { get; init; } = true;
 
+    /// <summary>
+    /// 启动时以管理员身份重新启动自己。默认关。
+    ///
+    /// 它要解决的不是「权限不够」，而是「和提权的程序不平级」：以管理员身份运行的程序（很多游戏）
+    /// 占着前台时，完整性级别更低的进程抢不到前台（UIPI 会挡下），阅读窗唤出来也会被压在它下面
+    /// ——表现就是「双击唤出没反应，退出那个程序又好了」。开着的话每次启动都会弹一次 UAC，
+    /// 所以由用户自己决定，不默认打开。
+    /// </summary>
+    public bool RunAsAdministrator { get; init; }
+
     public bool HasSeenOnboarding { get; init; }
 
     /// <summary>

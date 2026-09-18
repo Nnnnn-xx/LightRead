@@ -39,8 +39,6 @@ public static class ReadingPositionRestore
         IReadOnlyDictionary<string, ReadingAnchor> savedPositions,
         IReadOnlyDictionary<string, long> savedTimes)
     {
-        var fromServer = new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos);
-
         if (entry.Kind == BookSourceKind.Web)
         {
             // 位置与时间都齐，才谈得上「本机这份更新」。
@@ -51,7 +49,7 @@ public static class ReadingPositionRestore
                 return (local, null);
             }
 
-            return (fromServer, LegadoPosition.ToRaw);
+            return FromServer(entry);
         }
 
         // 本地书的书架项不带自己的进度（本地书源填的是 0/0），所以没有缓存就是从头开始。
@@ -59,4 +57,14 @@ public static class ReadingPositionRestore
             savedPositions.TryGetValue(entry.Book.BookUrl, out var saved) ? saved : ReadingAnchor.Start,
             null);
     }
+    /// <summary>
+    /// 服务端那一份，<b>原样，不与本机比较</b>。手动「拉取进度」用它：那是一个显式动作，
+    /// 要的就是服务端停在哪——哪怕它比本机旧（本机时间戳更新时 <see cref="For"/> 会选本机那份，
+    /// 那样拉取就成了空动作）。
+    /// </summary>
+    public static (ReadingAnchor Anchor, Func<string, int, int>? PosMapper) FromServer(ShelfEntry entry) =>
+        (new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos),
+         // 服务端那个数的尺子是写它的那台设备的：图片整段占一个字符、章标题排在正文之前，
+         // 而标题长度要用写它时那个——写的人把它一并存进了 durChapterTitle。
+         (raw, pos) => LegadoPosition.ToRaw(raw, entry.Book.DurChapterTitle, pos));
 }

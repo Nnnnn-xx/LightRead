@@ -264,6 +264,44 @@ internal sealed class SettingsView : Grid
 
         page.Children.Add(Card(reading));
 
+        // 权限。它要的不是「多一点权限」，而是「和提权的程序平级」：以管理员身份运行的游戏占着
+        // 前台时，权限更低的进程抢不到前台，阅读页唤出来也会被压在它下面。清单里写
+        // requireAdministrator 就是每次启动都弹 UAC，而平时并不需要管理员，所以交给用户自己打钩。
+        var permissions = Group("权限");
+        var runAsAdmin = new CheckBox();
+        permissions.Children.Add(CheckRow("以管理员身份运行", runAsAdmin,
+            () => _host.Behavior.RunAsAdministrator,
+            value => _host.UpdateBehavior(_host.Behavior with { RunAsAdministrator = value })));
+
+        var elevationNote = new TextBlock
+        {
+            Foreground = _warning,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+            Text = "上次请求管理员权限被取消，这一次仍以普通权限运行；下次启动会再试一次。",
+            Visibility = _host.ElevationDeclined ? Visibility.Visible : Visibility.Collapsed,
+        };
+
+        var applyNow = Row("立即生效");
+        applyNow.Children.Add(Small("以管理员身份重启", () =>
+        {
+            if (_host.RestartElevated())
+            {
+                // 本进程即将退出，由提权那个自己接着跑。
+                return;
+            }
+
+            elevationNote.Text = "已取消。这一次仍以普通权限运行；下次启动会再试一次。";
+            elevationNote.Visibility = Visibility.Visible;
+        }));
+        permissions.Children.Add(applyNow);
+
+        permissions.Children.Add(Hint("勾选后，启动时会以管理员身份重新启动自己（弹一次 UAC）。"));
+        permissions.Children.Add(Hint("用来盖住以管理员身份运行的程序——比如提权运行的游戏：权限比它低时，阅读页唤出来也会被压在它下面、抢不到前台，看起来就是「双击唤出失效」。平时不需要开。"));
+        permissions.Children.Add(elevationNote);
+        page.Children.Add(Card(permissions));
+
         var misc = Group("其他");
         var row = Row("操作引导");
         row.Children.Add(Small("重新查看", () =>

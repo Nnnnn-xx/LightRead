@@ -26,6 +26,12 @@ internal sealed class ReadingWindow : Window
     /// </summary>
     private const double DragThreshold = 4;
 
+    /// <summary>
+    /// 阅读页内提示停留多久。手动「拉取进度」「上传进度」只要一句「成了没有」，
+    /// 在伪装面上多停一会儿都是破绽。
+    /// </summary>
+    private static readonly TimeSpan ToastDuration = TimeSpan.FromSeconds(1.5);
+
     private readonly AppHost _host;
     private readonly Grid _root = new();
     private readonly Grid _pageHost = new();
@@ -45,6 +51,14 @@ internal sealed class ReadingWindow : Window
     private readonly Button _retry = new();
     private readonly Button _openShelf = new();
     private readonly TextBlock _messageText = new();
+
+    /// <summary>
+    /// 阅读页内的临时提示。跟 <see cref="_message"/> 那条常驻带子分开：这条不吃点击、
+    /// 到点自己消失，所以不必挤进带子那套「重试/书架」的按钮排布里。
+    /// </summary>
+    private readonly Border _toast = new();
+    private readonly TextBlock _toastText = new();
+    private readonly DispatcherTimer _toastTimer = new() { Interval = ToastDuration };
     private Point _dragOrigin;
 
     private bool _dragArmed;
@@ -301,6 +315,26 @@ internal sealed class ReadingWindow : Window
         _message.Visibility = Visibility.Visible;
     }
 
+    /// <summary>
+    /// 阅读页内的临时提示：<see cref="ToastDuration"/> 之后自己收掉；中途再来一条就换掉它、重新计时。
+    /// 传 null 或空白等于立刻收掉。它与 <see cref="ShowMessage"/> 那条常驻带子互不干扰——
+    /// 手动「拉取进度」「上传进度」的结果走这里，不占页面顶部。
+    /// </summary>
+    public void ShowToast(string? text)
+    {
+        _toastTimer.Stop();
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _toast.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _toastText.Text = text;
+        _toast.Visibility = Visibility.Visible;
+        _toastTimer.Start();
+    }
+
     public void MaybeShowOnboarding()
     {
         if (!_host.Behavior.HasSeenOnboarding && _host.Session.HasBook)
@@ -406,6 +440,29 @@ internal sealed class ReadingWindow : Window
         _message.VerticalAlignment = VerticalAlignment.Top;
         _message.Visibility = Visibility.Collapsed;
         _root.Children.Add(_message);
+
+        // 阅读页内的临时提示：不吃点击、到点自己消失。放在页脚上方居中——
+        // 不压正在读的那几行，也不跟页脚抢位置。
+        _toastText.Foreground = Brushes.Gainsboro;
+        _toastText.FontSize = 12;
+        _toastText.TextWrapping = TextWrapping.Wrap;
+        _toastText.TextAlignment = TextAlignment.Center;
+        _toast.Background = new SolidColorBrush(Color.FromArgb(220, 40, 40, 40));
+        _toast.CornerRadius = new CornerRadius(4);
+        _toast.Padding = new Thickness(12, 6, 12, 6);
+        _toast.Child = _toastText;
+        _toast.HorizontalAlignment = HorizontalAlignment.Center;
+        _toast.VerticalAlignment = VerticalAlignment.Bottom;
+        _toast.Margin = new Thickness(0, 0, 0, 28);
+        // 这一页上左键翻下一页、右键翻上一页、双击还管显隐——提示不能把点击吃掉。
+        _toast.IsHitTestVisible = false;
+        _toast.Visibility = Visibility.Collapsed;
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            _toast.Visibility = Visibility.Collapsed;
+        };
+        _root.Children.Add(_toast);
 
         _root.Children.Add(BuildHubMenu());
         _root.Children.Add(BuildOnboarding());

@@ -9,18 +9,20 @@ public enum ServerState
     /// <summary>正在测。只有过渡意义。</summary>
     Testing,
 
-    /// <summary>上一次探测通了。</summary>
+    /// <summary>上一次结论是通的：探活通过，或最近一次进度回传送达。</summary>
     Connected,
 
-    /// <summary>上一次探测不通（含超时）。</summary>
+    /// <summary>上一次结论是不通（含超时）。</summary>
     Unreachable,
 }
 
 /// <summary>
-/// 一次探测的结论，同时也是徽章与面板共用的那份状态。
+/// 一次结论，同时也是徽章与面板共用的那份状态。
 ///
-/// 它是<b>快照</b>，不是实时状态：绿了只代表上一次探测成功，不代表接下来取章节正文
-/// 一定成功（书架接口通 ≠ 正文接口通）。所以文案说的是「服务端」，不是「一切正常」。
+/// 结论有两个来源：一次探活，或一次真实请求的结果（进度回传送达即绿、够不着即红）。
+/// 它是<b>快照</b>，不是实时状态：绿了只代表上一次结论是通的，不代表接下来取章节正文
+/// 一定成功（书架接口通 ≠ 正文接口通，进度写得回去 ≠ 正文取得回来）。所以文案说的是
+/// 「服务端」，不是「一切正常」。
 /// </summary>
 public sealed record ServerStatus(ServerState State, string Detail)
 {

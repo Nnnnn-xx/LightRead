@@ -123,9 +123,31 @@ public class ReadingPositionRestoreTests
         var (_, posMapper) = ReadingPositionRestore.For(Web(0, 4, 1000), NoPositions, NoTimes);
 
         Assert.NotNull(posMapper);
-        // 服务端的 4 是「数到第 4 个字之后」；图片标签在它那边不占位置、在我们这边占，
-        // 所以原始下标要越过整段标签（见 LegadoPosition）。
-        Assert.Equal(17, posMapper!("第一段<img src=\"x\">第二段", 4));
+        // 服务端的数是「手机排版文本里的下标」：图片整段占一个字符。
+        // 这本书的 durChapterTitle 是空串，所以没有标题前缀。
+        const string raw = "第一段<img src=\"x\">第二段";
+
+        // 3 是图片那一个字符自己的位置，取标签起点。
+        Assert.Equal(3, posMapper!(raw, 3));
+
+        // 4 是图片之后，也就是第二段的第一个字。
+        Assert.Equal(16, posMapper!(raw, 4));
+        Assert.Equal(17, posMapper!(raw, 5));
+    }
+
+    [Fact]
+    public void 手动拉取用服务端那份即使本机更晚()
+    {
+        // FromServer 不比时间戳：本机这份晚得多，它照样给服务端的。
+        var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
+        var times = new Dictionary<string, long> { [WebUrl] = 9000 };
+
+        var (fromServer, serverMapper) = ReadingPositionRestore.FromServer(Web(766, 1479, 1000));
+        var (compared, _) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
+
+        Assert.Equal(new ReadingAnchor(766, 1479), fromServer);   // 显式拉取：服务端停在哪就是哪
+        Assert.Equal(new ReadingAnchor(800, 120), compared);       // 自动打开：本机更晚，听本机的
+        Assert.NotNull(serverMapper);                              // 服务端那个数仍然要换算
     }
 
     [Fact]

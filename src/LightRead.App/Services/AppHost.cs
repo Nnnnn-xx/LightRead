@@ -151,6 +151,12 @@ internal sealed class AppHost : IDisposable
     /// </summary>
     private void ShowReadingMessage(string? message) => _reading?.ShowMessage(message);
 
+    /// <summary>
+    /// 手动「拉取进度」「上传进度」的结果走这里：阅读页内一句话，1.5 秒后自己消失，
+    /// 不占用页面顶部那条常驻带子（那条留给连接状态与打开失败）。
+    /// </summary>
+    private void ShowReadingToast(string? message) => _reading?.ShowToast(message);
+
     public string ConfigPath => _store.FilePath;
 
     /// <summary>阅读记录那个文件的路径。与配置分开，所以设置页把它一起摆出来，免得用户找错文件。</summary>
@@ -460,8 +466,47 @@ internal sealed class AppHost : IDisposable
     {
         if (LegadoClient.IsConnectivityFailure(message))
         {
-            SetServerStatus(new ServerStatus(ServerState.Unreachable, message!));
+            PostServerStatus(new ServerStatus(ServerState.Unreachable, message!));
         }
+    }
+
+    /// <summary>
+    /// 反过来那一半：一次回传成功了，说明服务端刚才答了话，徽章就该是绿的。
+    ///
+    /// 少了它，「服务端又好了」这件事只有用户点一次「重连」才看得出来——而他明明正在读，
+    /// 进度一直在往回传。
+    ///
+    /// 绿着的时候不改写：探活那句 Detail 里带着书架本书数，比「回传成功」有信息量；
+    /// 而徽章本来就是「上一次结论」的快照，绿着的时候先到的那句话继续算数。
+    /// </summary>
+    private void NoteServerSuccess()
+    {
+        if (Server.State == ServerState.Connected)
+        {
+            return;
+        }
+
+        PostServerStatus(new ServerStatus(ServerState.Connected, "连接正常，最近一次进度回传成功。"));
+    }
+
+    /// <summary>
+    /// 把结论推给徽章，并且保证它落在界面线程上。
+    ///
+    /// 回传那条链到写回之后已经不在界面线程上了（那一步是 ConfigureAwait(false)），
+    /// 而徽章是界面元素。这里用 InvokeAsync 而不是 Invoke：退出时界面线程正卡在
+    /// FlushProgressAndWait 里等这次回传落地，同步等回去就是互相卡住——而这两条结论
+    /// 本来也不是非等到不可的东西。
+    /// </summary>
+    private void PostServerStatus(ServerStatus status)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            SetServerStatus(status);
+            return;
+        }
+
+        dispatcher.InvokeAsync(() => SetServerStatus(status));
     }
 
     public bool ApplyServerAddress(string address, out string error)
@@ -485,8 +530,11 @@ internal sealed class AppHost : IDisposable
         // 换地址就等于把这台服务扔掉：先把手上的位置发给它（这次回传走的是旧连接）。
         // 但这里不能等——旧地址多半正是刚发现不对的那个，在装着全局鼠标钩子的界面线程上等它，
         // 等的是全机器的鼠标。所以让它打完再释放旧连接：不等，也不提前把请求掐掉。
+        //
+        // 这次回传也不动徽章：它答的是旧地址，而用户刚把旧地址换掉——拿它的失败去画红点，
+        // 等于把「我主动换了地址」画成「服务器挂了」（同一类误判见 LegadoClient.IsConnectivityFailure）。
         var previous = _http;
-        _ = FlushProgressAsync().ContinueWith(_ => previous.Dispose(), TaskScheduler.Default);
+        _ = FlushProgressAsync(updatesBadge: false).ContinueWith(_ => previous.Dispose(), TaskScheduler.Default);
         _http = BuildHttpClient(normalized);
         _client = new LegadoClient(_http);
         _webSource = new LegadoBookSource(_client);
@@ -1008,6 +1056,18 @@ internal sealed class AppHost : IDisposable
 
     public ManageWindow? Manage => _manage;
 
+    /// <summary>
+    /// 设置里要求以管理员身份运行，但启动时那次 UAC 被取消了：这一次按普通权限跑。
+    /// 设置页据此说一句实话——不然「勾了却没提权」在界面上完全看不出来。
+    /// </summary>
+    public bool ElevationDeclined { get; set; }
+
+    /// <summary>
+    /// 以管理员身份重启本程序（会弹一次 UAC）。返回 false 表示用户在 UAC 里点了「否」。
+    /// 成功的话本进程会退出，由提权那个自己接着跑。
+    /// </summary>
+    public bool RestartElevated() => App.TryRestartElevated();
+
     // ---- 阅读 ----
 
     public async Task ResumeLastBookAsync()
@@ -1335,11 +1395,15 @@ internal sealed class AppHost : IDisposable
     /// 临走再回传一次，并且等它落地（最多等 <see cref="ProgressFlushWait"/>）。等的是界面线程，
     /// 但这条链从头到尾都不回到界面线程（写回那一步是 ConfigureAwait(false)），两边不会互相卡住；
     /// 而且调用它的地方全局鼠标钩子已经先摘掉了，等这一会儿不会拖住别的程序。
+    ///
+    /// 这一次不回写徽章：进程马上就走，这个结论没人看得到——何况界面线程正卡在下面这个
+    /// Wait 里，回写还得绕一圈才回得来。
     /// </summary>
-    public void FlushProgressAndWait() => FlushProgressAsync().Wait(ProgressFlushWait);
+    public void FlushProgressAndWait() => FlushProgressAsync(updatesBadge: false).Wait(ProgressFlushWait);
 
     /// <summary>把当前位置立刻回传一次，并把这次回传的任务交给调用方。</summary>
-    private Task FlushProgressAsync()
+    /// <param name="updatesBadge">这次回传的结论要不要写进徽章。见 <see cref="WriteProgressAsync"/>。</param>
+    private Task FlushProgressAsync(bool updatesBadge = true)
     {
         // 同上：没读到过位置就没有可回传的东西。退出时的那次回传（FlushProgressAndWait）也走这里。
         if (_session.CurrentBook is null || !_session.HasPosition)
@@ -1348,7 +1412,7 @@ internal sealed class AppHost : IDisposable
         }
 
         _lastProgressWrite = DateTime.UtcNow;
-        return WriteProgressAsync(_session.Anchor, _session.ChapterTitle, _session.RawChapterText);
+        return WriteProgressAsync(_session.Anchor, _session.ChapterTitle, _session.RawChapterText, updatesBadge);
     }
 
     /// <summary>
@@ -1388,66 +1452,54 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>
-    /// 「拉取进度」：问服务端这本书读到哪了，按同一套取舍（谁写得晚听谁）落到那儿。
+    /// 「拉取进度」：问服务端这本书读到哪了，直接落到那儿。
     ///
-    /// 按钮按下去必须有结果，所以每种情况都有一句话：服务端那份更新就跳过去；本机那份更新就说出来、
-    /// 留在原地——一次明示的「拉取」不该反而把本机的位置改旧。
+    /// <b>不比时间戳</b>——「谁写得晚听谁」只管自动那几条路（打开书、心跳、隐藏窗口、退出）；
+    /// 手动两颗按钮是互相对称的强制单向：拉取用服务端的覆盖本机，上传用本机的覆盖服务端。
+    /// 不这样，本机刚翻过页、时间戳更新，拉取就成了空动作：本机更晚时只报一句「保留这一章
+    /// 不动」，同一章内更是直接说「与当前一致」——服务端在这一章里的偏移根本不生效。
+    /// 代价是显式拉取可能把本机的位置改旧，那是这个动作本身的意思。
     /// </summary>
     public async Task PullProgressAsync()
     {
         if (_session.CurrentBook is not { } book)
         {
-            ShowReadingMessage("还没有打开书");
+            ShowReadingToast("还没有打开书");
             return;
         }
 
         if (SourceFor(book.BookUrl).ProgressSink is null)
         {
-            ShowReadingMessage("本地书没有服务端进度，位置只存在本机");
+            ShowReadingToast("本地书没有服务端进度，位置只存在本机");
             return;
         }
 
         var (entries, error) = await FetchWebShelfAsync();
         if (error is not null)
         {
-            ShowReadingMessage(error);
+            ShowReadingToast(error);
             return;
         }
 
         if (entries.FirstOrDefault(e => e.Book.BookUrl == book.BookUrl) is not { } entry)
         {
-            ShowReadingMessage("这本书不在服务端书架上");
+            ShowReadingToast("这本书不在服务端书架上");
             return;
         }
 
-        var (anchor, posMapper) = ReadingPositionRestore.For(
-            entry,
-            _progress.Positions,
-            _progress.PositionTimes);
-
-        // 选中的不是服务端那份，说明本机这份写得更新：只说服务端停在哪，不动位置。
-        if (anchor.ChapterIndex != entry.Book.DurChapterIndex)
-        {
-            ShowReadingMessage($"服务端停在「{entry.Book.DurChapterTitle}」，但本机这份更晚；保留这一章不动");
-            return;
-        }
-
-        if (anchor.ChapterIndex == _session.ChapterIndex)
-        {
-            ShowReadingMessage($"服务端进度与当前一致（{_session.ChapterTitle}）");
-            return;
-        }
+        // 显式动作：要的就是服务端停在哪。不比时间戳，也不因为「本机这份更晚」而不动。
+        var (anchor, posMapper) = ReadingPositionRestore.FromServer(entry);
 
         var outcome = await _session.GoToChapterAsync(anchor.ChapterIndex, anchor.ChapterPos, posMapper);
         if (!outcome.IsSuccess)
         {
-            ShowReadingMessage(outcome.ErrorMessage);
+            ShowReadingToast(outcome.ErrorMessage);
             return;
         }
 
         PersistAnchor();
         _reading?.RenderPage();
-        ShowReadingMessage($"已拉取服务端进度：{_session.ChapterTitle}");
+        ShowReadingToast($"已拉取服务端进度：{_session.ChapterTitle}");
     }
 
     /// <summary>
@@ -1460,40 +1512,44 @@ internal sealed class AppHost : IDisposable
     {
         if (_session.CurrentBook is not { } book)
         {
-            ShowReadingMessage("还没有打开书");
+            ShowReadingToast("还没有打开书");
             return;
         }
 
         if (!_session.HasPosition)
         {
-            ShowReadingMessage("还没有读到正文，没有可上传的位置");
+            ShowReadingToast("还没有读到正文，没有可上传的位置");
             return;
         }
 
         if (SourceFor(book.BookUrl).ProgressSink is null)
         {
-            ShowReadingMessage("本地书没有服务端可传，位置只存在本机");
+            ShowReadingToast("本地书没有服务端可传，位置只存在本机");
             return;
         }
 
         PersistAnchor();
         _lastProgressWrite = DateTime.UtcNow;
 
-        var error = await WriteProgressAsync(_session.Anchor, _session.ChapterTitle, _session.RawChapterText);
+        var error = await WriteProgressAsync(_session.Anchor, _session.ChapterTitle, _session.RawChapterText, updatesBadge: true);
 
-        ShowReadingMessage(error ?? $"已上传当前进度：{_session.ChapterTitle}");
+        ShowReadingToast(error ?? $"已上传当前进度：{_session.ChapterTitle}");
     }
 
     /// <summary>
-    /// 把当前位置回传给服务端。章内偏移要先换到服务端自己的下标空间去——它那边的图片标签不占位置，
-    /// 我们这边一个字都不少（见 <see cref="LegadoPosition"/>）。正文拿不到就按原样发：
-    /// 宁可差一张图，也不要因为某一次取正文失败就整段不回传。
+    /// 把当前位置回传给服务端。章内偏移要先换到服务端自己的下标空间去——那边图片整段只占一个
+    /// 字符、章标题还排在正文之前（见 <see cref="LegadoPosition"/>）。正文没到手就没法换算，
+    /// 这一次直接不发，而不是把本项目的下标当成服务端那个发出去。
     /// </summary>
     /// <returns>
     /// 失败的原因；成功（或本来就没有回传能力）是 null。常规路径不看它——只有「上传进度」
     /// 那颗按钮要当场给用户一个答复。
     /// </returns>
-    private async Task<string?> WriteProgressAsync(ReadingAnchor anchor, string chapterTitle, string? rawChapterText)
+    /// <param name="updatesBadge">
+    /// 这次回传的结论要不要写进徽章。要：送达即绿、够不着即红——徽章因此不必等下一次探活
+    /// 才知道服务端好了。只有「换地址」和「退出」两条路不要，理由各自写在那边。
+    /// </param>
+    private async Task<string?> WriteProgressAsync(ReadingAnchor anchor, string chapterTitle, string? rawChapterText, bool updatesBadge)
     {
         var book = _session.CurrentBook;
         if (book is null)
@@ -1506,6 +1562,14 @@ internal sealed class AppHost : IDisposable
         if (SourceFor(book.BookUrl).ProgressSink is not { } sink)
         {
             return null;
+        }
+
+        // 正文没到手就没法换算：直接发原始下标，等于把本项目的下标空间当成服务端那个用，
+        // 带图章节里这个数会偏掉「排在它前面的那些图片的长度」——实测一章能偏十万字符，比不发更糟。
+        // 不发也不丢：翻页、心跳、隐藏窗口、退出都会再试，正文迟早到手。
+        if (rawChapterText is null)
+        {
+            return "这一章的正文还没读进来，位置没有回传";
         }
 
         _progressWriteInFlight = true;
@@ -1523,13 +1587,24 @@ internal sealed class AppHost : IDisposable
                 book.Name,
                 book.Author,
                 anchor.ChapterIndex,
-                rawChapterText is null ? anchor.ChapterPos : LegadoPosition.ToServer(rawChapterText, anchor.ChapterPos),
+                LegadoPosition.ToServer(rawChapterText, chapterTitle, anchor.ChapterPos),
                 stamp,
                 chapterTitle)).ConfigureAwait(false);
 
             if (outcome.IsSuccess)
             {
                 _lastSent = (book.BookUrl, anchor);
+
+                // 回传是真实请求，它答了话就算数：徽章据此变绿，用户不必为这个去点一次「重连」。
+                if (updatesBadge)
+                {
+                    NoteServerSuccess();
+                }
+            }
+            else if (updatesBadge)
+            {
+                // 只有「够不着」才变红（判据在 NoteServerFailure 里），与书架、打开、翻页三条路同一个口子。
+                NoteServerFailure(outcome.ErrorMessage);
             }
 
             return outcome.IsSuccess ? null : outcome.ErrorMessage;
