@@ -17,7 +17,7 @@ internal sealed record ChapterRow(int Index, string Title, bool IsCurrent);
 internal sealed record RuleRow(long? Id, string Title, bool IsCurrent);
 
 /// <summary>
-/// 目录层：覆盖整个阅读窗的章节列表，从右键菜单进入。
+/// 目录层：覆盖整个阅读窗的章节列表，从阅读页菜单进入。
 ///
 /// 它长在阅读窗里而不是管理窗里，所以配色走<b>外观配置</b>（跟正文一致，才不破坏伪装），
 /// 不是管理窗那套调色板。

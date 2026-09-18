@@ -308,6 +308,18 @@ internal sealed class ManageWindow : Window
     private readonly AppHost _host;
     private readonly ManagePalette _palette = new();
     private readonly Grid _contentHost = new();
+
+    private readonly Button _serverBadge = new();
+    private readonly System.Windows.Shapes.Ellipse _serverDot = new();
+    private readonly TextBlock _serverLabel = new();
+    private readonly Border _serverBackdrop = new();
+    private readonly Border _serverPanel = new();
+    private readonly TextBlock _serverDetail = new();
+    private readonly TextBox _serverAddress = new();
+    private readonly TextBlock _serverError = new();
+    private readonly Button _serverTest = new();
+    private readonly Button _serverSave = new();
+    private readonly Button _serverRetry = new();
     private readonly BookshelfView _bookshelf;
     private readonly SettingsView _settings;
     private StackPanel? _captionButtons;
@@ -420,7 +432,7 @@ internal sealed class ManageWindow : Window
         _settings.Reload();
     }
 
-    public void MarkServerUnreachable(string message) => _settings.MarkServerUnreachable(message);
+
 
     /// <summary>窗口句柄。原生样式与标题栏配色都要用。</summary>
     private IntPtr Handle => new WindowInteropHelper(this).Handle;
@@ -465,6 +477,25 @@ internal sealed class ManageWindow : Window
         _contentHost.Margin = new Thickness(18, 0, 18, 16);
         Grid.SetRow(_contentHost, 2);
         grid.Children.Add(_contentHost);
+
+        // 面板与挡板挂在这一层，而不是挂在某个页面里：徽章在页面头（两页都在），
+        // 面板得跟着它走——挂在页面里的话，切到设置页就没地方展开了。
+        _serverBackdrop.Background = Brushes.Transparent;
+        _serverBackdrop.Visibility = Visibility.Collapsed;
+        _serverBackdrop.MouseDown += (_, e) =>
+        {
+            e.Handled = true;
+            CloseServerPanel();
+        };
+        Grid.SetRow(_serverBackdrop, 0);
+        Grid.SetRowSpan(_serverBackdrop, 3);
+
+        var serverPanel = BuildServerPanel();
+        Grid.SetRow(serverPanel, 1);
+        Grid.SetRowSpan(serverPanel, 2);
+
+        grid.Children.Add(_serverBackdrop);
+        grid.Children.Add(serverPanel);
 
         return grid;
     }
@@ -607,6 +638,12 @@ internal sealed class ManageWindow : Window
         exitButton.Click += (_, _) => _host.RequestExit();
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
+
+        // 服务端徽章摆在「设置」左边。它本来就是全局状态，这一行两页都在，正合适；
+        // 原来它在书架页的操作区里，把那一列的宽度撑开、挤掉了搜索框那列——
+        // 它不属于「书架的操作」，属于这一行。
+        actions.Children.Add(_serverBadge);
+
         actions.Children.Add(_pageAction);
         actions.Children.Add(exitButton);
         Grid.SetColumn(actions, 1);
@@ -769,5 +806,199 @@ internal sealed class ManageWindow : Window
         e.Cancel = true;
         _host.RememberGeometry();
         _host.CloseManage();
+    }
+    // ---- 服务端徽章与面板 ----
+
+    /// <summary>
+    /// 徽章常驻在页面头那一行（「设置」左边），面板从它下方展开——不是弹窗：
+    /// 这个窗口本身就是管理界面，再叠一层模态只会让「改个地址」变成一件要思考的事。
+    /// </summary>
+    private FrameworkElement BuildServerPanel()
+    {
+        _serverDot.Width = 8;
+        _serverDot.Height = 8;
+        _serverDot.VerticalAlignment = VerticalAlignment.Center;
+
+        _serverLabel.VerticalAlignment = VerticalAlignment.Center;
+        _serverLabel.Margin = new Thickness(6, 0, 0, 0);
+
+        var badgeContent = new StackPanel { Orientation = Orientation.Horizontal };
+        badgeContent.Children.Add(_serverDot);
+        badgeContent.Children.Add(_serverLabel);
+        _serverBadge.Content = badgeContent;
+        // 高度与字体跟左边的「设置」对齐：它们在同一条线上，差一点都很显眼。
+        _serverBadge.Height = 28;
+        _serverBadge.Padding = new Thickness(10, 0, 12, 0);
+        _serverBadge.Margin = new Thickness(0, 0, 8, 0);
+        _serverBadge.VerticalAlignment = VerticalAlignment.Center;
+        _serverBadge.Click += (_, _) => ToggleServerPanel();
+
+        _serverDetail.Foreground = _palette.DimText;
+        _serverDetail.TextWrapping = TextWrapping.Wrap;
+        _serverDetail.Margin = new Thickness(0, 6, 0, 0);
+
+        _serverAddress.Foreground = _palette.Text;
+        _serverAddress.Padding = new Thickness(6, 4, 6, 4);
+        _serverAddress.Margin = new Thickness(0, 10, 0, 0);
+        _serverAddress.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Enter)
+            {
+                _ = RunServerActionAsync(save: true);
+            }
+        };
+
+        _serverError.Foreground = _palette.Warning;
+        _serverError.TextWrapping = TextWrapping.Wrap;
+        _serverError.Margin = new Thickness(0, 6, 0, 0);
+        _serverError.Visibility = Visibility.Collapsed;
+
+        _serverTest.Content = "测试连接";
+        _serverTest.Margin = new Thickness(0, 0, 6, 0);
+        _serverTest.Click += (_, _) => _ = RunServerActionAsync(testDraft: true);
+
+        _serverSave.Content = "保存";
+        _serverSave.Margin = new Thickness(0, 0, 6, 0);
+        _serverSave.Click += (_, _) => _ = RunServerActionAsync(save: true);
+
+        _serverRetry.Content = "重连";
+        _serverRetry.Click += (_, _) => _ = RunServerActionAsync();
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        buttons.Children.Add(_serverTest);
+        buttons.Children.Add(_serverSave);
+        buttons.Children.Add(_serverRetry);
+
+        var body = new StackPanel();
+        body.Children.Add(new TextBlock
+        {
+            Text = "Legado 服务端",
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _palette.Text,
+        });
+        body.Children.Add(_serverDetail);
+        body.Children.Add(_serverAddress);
+        body.Children.Add(_serverError);
+        body.Children.Add(buttons);
+        _serverPanel.Child = body;
+
+        _serverPanel.Width = 340;
+        _serverPanel.Padding = new Thickness(12);
+        _serverPanel.Background = _palette.Surface;
+        _serverPanel.BorderBrush = _palette.Border;
+        _serverPanel.BorderThickness = new Thickness(1);
+        _serverPanel.CornerRadius = new CornerRadius(6);
+        _serverPanel.HorizontalAlignment = HorizontalAlignment.Right;
+        _serverPanel.VerticalAlignment = VerticalAlignment.Top;
+        _serverPanel.Margin = new Thickness(0, 6, 18, 0);
+        _serverPanel.Visibility = Visibility.Collapsed;
+
+        // 订阅而不是轮询：状态只在探测或实际失败时变，没人去问它。
+        _host.ServerStatusChanged += UpdateServerBadge;
+        UpdateServerBadge();
+
+        return _serverPanel;
+    }
+
+    private void ToggleServerPanel()
+    {
+        if (_serverPanel.Visibility == Visibility.Visible)
+        {
+            CloseServerPanel();
+        }
+        else
+        {
+            OpenServerPanel();
+        }
+    }
+
+    /// <summary>书架页那条「配置服务端」的入口也走这里——地址只有这一个地方能改。</summary>
+    public void OpenServerPanel()
+    {
+        _serverAddress.Text = _host.Behavior.ServerAddress;
+        _serverDetail.Text = _host.Server.Detail;
+        _serverError.Visibility = Visibility.Collapsed;
+        // 没存过地址就没有「重连」可言，别摆一个按不出结果的按钮。
+        _serverRetry.Visibility = _host.Behavior.ServerAddress.Length == 0
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+        _serverPanel.Visibility = Visibility.Visible;
+        _serverBackdrop.Visibility = Visibility.Visible;
+        _serverAddress.Focus();
+    }
+
+    private void CloseServerPanel()
+    {
+        _serverPanel.Visibility = Visibility.Collapsed;
+        _serverBackdrop.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 面板上那三个动作。「测试连接」试的是输入框里那个<b>还没保存</b>的地址，
+    /// 另外两个试已保存的——所以前者不动徽章，后者动。
+    /// </summary>
+    private async Task RunServerActionAsync(bool testDraft = false, bool save = false)
+    {
+        SetServerBusy(true);
+        try
+        {
+            if (save && !_host.ApplyServerAddress(_serverAddress.Text, out var error))
+            {
+                ShowServerError(error);
+                return;
+            }
+
+            if (save)
+            {
+                // 换成规范化之后的值（可能去掉了首尾空格）。地址真变了的话，
+                // ApplyServerAddress 自己会去刷书架并重接上次那本，这里不重复触发。
+                _serverAddress.Text = _host.Behavior.ServerAddress;
+            }
+
+            var status = await _host.ProbeAsync(testDraft ? _serverAddress.Text : null);
+            _serverError.Visibility = Visibility.Collapsed;
+            _serverDetail.Text = status.Detail;
+        }
+        finally
+        {
+            SetServerBusy(false);
+        }
+    }
+
+    /// <summary>探测最长几秒，这期间连点会把同一个请求发好几次，所以把三个按钮一起禁掉。</summary>
+    private void SetServerBusy(bool busy)
+    {
+        _serverTest.IsEnabled = !busy;
+        _serverSave.IsEnabled = !busy;
+        _serverRetry.IsEnabled = !busy;
+
+        if (busy)
+        {
+            _serverDetail.Text = ServerStatus.Testing.Detail;
+        }
+    }
+
+    private void ShowServerError(string message)
+    {
+        _serverError.Text = message;
+        _serverError.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateServerBadge()
+    {
+        var server = _host.Server;
+        _serverLabel.Text = server.Label;
+        _serverDot.Fill = server.State switch
+        {
+            ServerState.Connected => _palette.StatusOk,
+            ServerState.Unreachable => _palette.StatusBad,
+            _ => _palette.DimText,
+        };
+
+        if (_serverPanel.Visibility == Visibility.Visible)
+        {
+            _serverDetail.Text = server.Detail;
+        }
     }
 }

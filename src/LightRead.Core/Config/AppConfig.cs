@@ -118,13 +118,18 @@ public sealed record BehaviorConfig
     /// </summary>
     public string ManageWindowHotkey { get; init; } = "Alt+M";
 
-    public string PreviousPageHotkey { get; init; } = "Alt+Left";
+    /// <summary>
+    /// 翻页与翻章。这四条只在阅读页显示着的时候才注册，所以裸方向键是安全的——
+    /// 阅读页一藏起来，这几个键就还给系统了。默认给裸键是因为这是最顺手的按法；
+    /// 想换成组合键随时可以在设置页里改。
+    /// </summary>
+    public string PreviousPageHotkey { get; init; } = "Left";
 
-    public string NextPageHotkey { get; init; } = "Alt+Right";
+    public string NextPageHotkey { get; init; } = "Right";
 
-    public string PreviousChapterHotkey { get; init; } = "Alt+Up";
+    public string PreviousChapterHotkey { get; init; } = "Up";
 
-    public string NextChapterHotkey { get; init; } = "Alt+Down";
+    public string NextChapterHotkey { get; init; } = "Down";
 
     public bool WheelTurnsPages { get; init; } = true;
 

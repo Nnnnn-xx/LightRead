@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using LightRead.Core.Legado;
 using Xunit;
 
@@ -163,6 +164,48 @@ public class LegadoClientTests
         Assert.Empty(delays.Recorded);
     }
 
+    [Fact]
+    public async Task 没配地址时不进退避而是立刻返回()
+    {
+        // 「没配地址」是配置错，不是网络抖动：重试一万次也是同一个结果。
+        // 这条曾经让每次启动白等 0.5+1.5+4 = 6 秒（书架与恢复上次那本书都被它挡住）。
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        var delays = new RecordingDelayScheduler();
+        var client = new LegadoClient(http, new LegadoClientOptions(), delays);
+
+        var sw = Stopwatch.StartNew();
+        var result = await client.GetBookshelfAsync();
+        sw.Stop();
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(LegadoClient.MissingAddress, result.ErrorMessage);
+        Assert.Empty(delays.Recorded);
+        Assert.True(
+            sw.Elapsed < TimeSpan.FromSeconds(1),
+            $"不该等待退避，实际用了 {sw.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public async Task 客户端已释放时也不进退避()
+    {
+        // 同一类：对象都没了，重试注定重复同一个异常。
+        // 换地址或退出时 AppHost 会释放 HttpClient，而书架刷新是 fire-and-forget 的，
+        // 没人 await 的 6 秒会把退出路径拖住。
+        using var server = new FakeLegadoServer();
+        server.SetBody("/getBookshelf", BookshelfJson);
+
+        using var http = new HttpClient { BaseAddress = new Uri(server.BaseAddress) };
+        var delays = new RecordingDelayScheduler();
+        var client = new LegadoClient(http, new LegadoClientOptions(), delays);
+        http.Dispose();
+
+        var result = await client.GetBookshelfAsync();
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("连接已中断", result.ErrorMessage);
+        Assert.Empty(delays.Recorded);
+    }
+
     // ---- 白名单 ----
 
     [Fact]
@@ -306,8 +349,31 @@ public class LegadoClientTests
         var cover = await client.GetCoverAsync("http://x/c.png");
 
         Assert.False(shelf.IsSuccess);
-        Assert.Contains("连接已被重置", shelf.ErrorMessage);
+        Assert.Contains("连接已中断", shelf.ErrorMessage);
         Assert.False(cover.IsSuccess);
-        Assert.Contains("连接已被重置", cover.ErrorMessage);
+        Assert.Contains("连接已中断", cover.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(LegadoClient.MissingAddress)]
+    [InlineData("无法连接到服务端：由于目标计算机积极拒绝，无法连接。")]
+    [InlineData("服务端未在 4 秒内响应")]
+    public void 够不着的失败被判为连通性问题(string message)
+    {
+        Assert.True(LegadoClient.IsConnectivityFailure(message));
+    }
+
+    [Theory]
+    [InlineData("服务端不支持该接口")]
+    [InlineData("服务端返回了无法解析的内容（HTTP 500）")]
+    [InlineData("服务器开小差")]
+    [InlineData("连接已中断，请重试")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void 其余失败不算连通性问题(string? message)
+    {
+        // 尤其"连接已中断"：那是换地址时我们自己释放了旧客户端，
+        // 把它算成故障，会让"改地址"这个主动动作把徽章画成红的。
+        Assert.False(LegadoClient.IsConnectivityFailure(message));
     }
 }

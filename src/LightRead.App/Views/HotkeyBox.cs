@@ -9,7 +9,9 @@ namespace LightRead.App.Views;
 /// 快捷键录入控件：点一下进入"请按下快捷键"，按什么记什么，Esc 取消。
 ///
 /// 两条纪律：
-/// 1. 仅支持组合键：必须带 Ctrl / Alt / Shift / Win。全局快捷键是独占的，裸键会吞掉那个键。
+/// 1. 不限制组合键。裸键会不会吞掉系统按键，取决于那条快捷键什么时候注册：
+///    翻页翻章只在阅读页显示着的时候才注册，裸方向键没有代价；总开关与管理窗是常驻的，
+///    在那里用裸键要自己掂量。这个判断交给设置的人，控件不做拦截。
 /// 2. 捕获期间要把所有全局热键摘掉（由调用方通过 <see cref="CaptureStarted"/> 处理），
 ///    否则你按到已经设过的组合，那个功能会真的被触发一次——总开关一按下去窗口就没了。
 /// </summary>
@@ -141,7 +143,7 @@ internal sealed class HotkeyBox : Button
         var text = Format(Keyboard.Modifiers, key);
         if (text is null)
         {
-            Content = "这个键不能用作全局快捷键，换一个";
+            Content = "这个键不支持，换一个";
             return;
         }
 
@@ -209,15 +211,6 @@ internal sealed class HotkeyBox : Button
         {
             parts.Add("Win");
         }
-
-        // 仅支持组合键：没有修饰键的一律不接受。
-        // 全局快捷键是独占的，裸键会在任何程序里吞掉那个键——这条限制
-        // 不是规矩问题，是代价问题。
-        if (parts.Count == 0)
-        {
-            return null;
-        }
-
 
         parts.Add(name);
         return string.Join('+', parts);

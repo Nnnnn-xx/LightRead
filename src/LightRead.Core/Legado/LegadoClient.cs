@@ -19,7 +19,23 @@ public sealed partial class LegadoClient : ILegadoClient
     private const string SaveProgressPath = "/saveBookProgress";
     private const string CoverPath = "/cover";
 
-    public const string MissingAddress = "还没有设置 web 地址，先去设置页里填一个";
+    public const string MissingAddress = "尚未配置服务端地址，可在页面头的「服务端」中设置";
+
+    /// <summary>
+    /// 这条失败是不是「够不着服务端」。给状态徽章用：够不着才该变红。
+    ///
+    /// 刻意排除两类。一是<b>服务端有回应</b>的失败（"不支持该接口"、"无法解析的内容"、
+    /// 业务错误）——它是连着的，只是说的话不对；二是<b>"连接已被重置"</b>——那是我们自己
+    /// 换了地址、释放了旧客户端，属于主动行为，报成故障会把"改地址"画成"服务器挂了"。
+    ///
+    /// 判定放在这个文件里，是因为这些字符串就出生在这里：判断跟着字符串走，
+    /// 界面层就不必再抄一份前缀表，也就不会在下次改文案时悄悄失配。
+    /// </summary>
+    public static bool IsConnectivityFailure(string? message) =>
+        !string.IsNullOrEmpty(message) &&
+        (message == MissingAddress ||
+         message.StartsWith("无法连接到服务端", StringComparison.Ordinal) ||
+         message.StartsWith("服务端未在", StringComparison.Ordinal));
 
     /// <summary>
     /// 永不可调用的端点。前者单次返回 5.3 MB、实测把服务打挂过；后者会删表重写章节表。
@@ -112,13 +128,14 @@ public sealed partial class LegadoClient : ILegadoClient
 
         for (var attempt = 0; ; attempt++)
         {
-            var (ok, bytes, message) = await TryGetBytesAsync(url, CoverPath, cancellationToken).ConfigureAwait(false);
+            var (ok, bytes, message, retryable) = await TryGetBytesAsync(url, CoverPath, cancellationToken).ConfigureAwait(false);
             if (ok)
             {
                 return LegadoResult<byte[]>.Ok(bytes!);
             }
 
-            if (attempt >= _options.RetryDelays.Count)
+            // 同上：请求根本没可能发出去时不进退避。
+            if (!retryable || attempt >= _options.RetryDelays.Count)
             {
                 return LegadoResult<byte[]>.Fail(message);
             }
@@ -148,11 +165,13 @@ public sealed partial class LegadoClient : ILegadoClient
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
                 {
-                    return LegadoResult<T>.Fail($"返回内容看不懂：{ex.Message}");
+                    return LegadoResult<T>.Fail($"服务端返回的内容无法解析：{ex.Message}");
                 }
             }
 
-            if (attempt >= _options.RetryDelays.Count)
+            // 根本不出去的那几种失败不进退避：重试只是白白睡满 0.5+1.5+4 秒，
+            // 结局与第一次完全一样。（没配地址时就是这样白等了 6 秒。）
+            if (!outcome.Retryable || attempt >= _options.RetryDelays.Count)
             {
                 return LegadoResult<T>.Fail(outcome.Message);
             }
@@ -161,19 +180,24 @@ public sealed partial class LegadoClient : ILegadoClient
         }
     }
 
-    private async Task<(bool Ok, JsonElement Data, string Message)> SendAsync(
+    /// <returns>
+    /// Retryable 为假表示「这一枪根本没可能发出去」：没配地址、端点被禁、客户端已释放。
+    /// 这些状态重试一万次也不会变，所以不进 <see cref="LegadoClientOptions.RetryDelays"/> 的退避。
+    /// 服务端有回应的失败（含 5xx 与 isSuccess=false）仍然算可重试。
+    /// </returns>
+    private async Task<(bool Ok, JsonElement Data, string Message, bool Retryable)> SendAsync(
         string path,
         Func<HttpRequestMessage> requestFactory,
         CancellationToken cancellationToken)
     {
         if (BannedPaths.Contains(path))
         {
-            return (false, default, $"{path} 已列入黑名单，永不请求");
+            return (false, default, $"{path} 不在允许请求的接口列表中", false);
         }
 
         if (_http.BaseAddress is null)
         {
-            return (false, default, MissingAddress);
+            return (false, default, MissingAddress, false);
         }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -187,17 +211,20 @@ public sealed partial class LegadoClient : ILegadoClient
 
             if (IsEchoOfMissingEndpoint(body, path))
             {
-                return (false, default, "服务端没有这个接口");
+                return (false, default, "服务端不支持该接口", true);
             }
 
             if (!TryReadEnvelope(body, out var data, out var errorMessage))
             {
-                return (false, default, string.IsNullOrWhiteSpace(errorMessage)
-                    ? $"服务端返回了看不懂的内容（HTTP {(int)response.StatusCode}）"
-                    : errorMessage);
+                var message = string.IsNullOrWhiteSpace(errorMessage)
+                    ? $"服务端返回了无法解析的内容（HTTP {(int)response.StatusCode}）"
+                    : errorMessage;
+
+                // 服务端确实回了话，只是内容没法用：这可能是它刚启动/升级中，值得退避一次。
+                return (false, default, message, true);
             }
 
-            return (true, data, string.Empty);
+            return (true, data, string.Empty, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -205,34 +232,34 @@ public sealed partial class LegadoClient : ILegadoClient
         }
         catch (OperationCanceledException)
         {
-            return (false, default, $"请求超过 {_options.Timeout.TotalSeconds:0} 秒没有回应");
+            return (false, default, $"服务端未在 {_options.Timeout.TotalSeconds:0} 秒内响应", true);
         }
         catch (HttpRequestException ex)
         {
-            return (false, default, $"连不上服务：{ex.Message}");
+            return (false, default, $"无法连接到服务端：{ex.Message}", true);
         }
         catch (ObjectDisposedException)
         {
             // 改地址或程序退出时 _http 会被释放，这一枪就打不出去了。让它穿出这个方法，
             // 只会变成一个没人 await 的 Task 异常，一直挂到 GC 才在终结器线程上炸响
             // （crash.log 里那条就是这么来的）。当成一次普通失败收尾。
-            return (false, default, "连接已被重置，请重试");
+            return (false, default, "连接已中断，请重试", false);
         }
     }
 
-    private async Task<(bool Ok, byte[]? Bytes, string Message)> TryGetBytesAsync(
+    private async Task<(bool Ok, byte[]? Bytes, string Message, bool Retryable)> TryGetBytesAsync(
         string url,
         string path,
         CancellationToken cancellationToken)
     {
         if (BannedPaths.Contains(path))
         {
-            return (false, null, $"{path} 已列入黑名单，永不请求");
+            return (false, null, $"{path} 不在允许请求的接口列表中", false);
         }
 
         if (_http.BaseAddress is null)
         {
-            return (false, null, MissingAddress);
+            return (false, null, MissingAddress, false);
         }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -245,10 +272,10 @@ public sealed partial class LegadoClient : ILegadoClient
 
             if (IsEchoOfMissingEndpoint(Encoding.UTF8.GetString(bytes), path))
             {
-                return (false, null, "服务端没有这个接口");
+                return (false, null, "服务端不支持该接口", true);
             }
 
-            return (true, bytes, string.Empty);
+            return (true, bytes, string.Empty, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -256,16 +283,16 @@ public sealed partial class LegadoClient : ILegadoClient
         }
         catch (OperationCanceledException)
         {
-            return (false, null, $"请求超过 {_options.Timeout.TotalSeconds:0} 秒没有回应");
+            return (false, null, $"服务端未在 {_options.Timeout.TotalSeconds:0} 秒内响应", true);
         }
         catch (HttpRequestException ex)
         {
-            return (false, null, $"连不上服务：{ex.Message}");
+            return (false, null, $"无法连接到服务端：{ex.Message}", true);
         }
         catch (ObjectDisposedException)
         {
             // 同上：封面是刷新流程里最后跑的一段，最容易撞上被释放的 _http。
-            return (false, null, "连接已被重置，请重试");
+            return (false, null, "连接已中断，请重试", false);
         }
     }
 

@@ -125,6 +125,15 @@ public sealed class ReaderSession
 
     public bool HasBook => CurrentBook is not null;
 
+    /// <summary>
+    /// 现在能不能翻页。翻页那两个入口（StepChapterAsync / LoadChapterAsync）都以
+    /// 「有书且有目录」为前提，所以这就是它们那句「还没有打开书」的准确判据。
+    ///
+    /// 单独暴露出来，是为了让界面层能问「到没到时候」，而不是把「还没到时候」
+    /// 当成一次失败弹给用户——窗口是先于书出现的，那几毫秒里的翻页请求不是错误。
+    /// </summary>
+    public bool CanNavigate => CurrentBook is not null && Catalog is not null;
+
     public int PageCount => Pages.Count;
 
     public string ChapterTitle => Catalog?.At(ChapterIndex)?.Title ?? string.Empty;

@@ -62,7 +62,7 @@ internal sealed class AppHost : IDisposable
     private long _lastClickTicks;
     private Point32 _lastClickPoint;
     private DateTime _lastProgressWrite = DateTime.MinValue;
-    private string? _lastError;
+
     private Func<Task>? _lastFailedAction;
 
     public AppHost()
@@ -96,7 +96,16 @@ internal sealed class AppHost : IDisposable
 
     public HotkeyManager? Hotkeys => _hotkeys;
 
-    public string? LastError => _lastError;
+    /// <summary>
+    /// 往阅读页上写一句话。传 null 表示「没什么要说的了」，把那一行收掉。
+    ///
+    /// 阅读页只有这一个说话的地方，所以它不是「错误通道」——连接中的提示也走这里。
+    /// 以前它旁边还维护一份 _lastError 状态，但那份状态<b>从来没有人读</b>：全项目唯一的
+    /// .LastError 读法是 ConfigStore 自己那一份（走 LastSaveError）。留着它只是给
+    /// 「字段」和「界面」制造了不一致的机会——成功路径清了字段、忘了清提示，就出过
+    /// 「正文已经画好了，上一句报错还盖在上面」那个 bug。现在只剩这一个出口。
+    /// </summary>
+    private void ShowReadingMessage(string? message) => _reading?.ShowMessage(message);
 
     public string ConfigPath => _store.FilePath;
 
@@ -153,7 +162,7 @@ internal sealed class AppHost : IDisposable
 
         SyncKeepVisible();
 
-        _ = ProbeServerAsync();
+        _ = ProbeAsync();
     }
 
     // ---- 外观与几何 ----
@@ -303,7 +312,7 @@ internal sealed class AppHost : IDisposable
         // 度量不在这里换——ApplyAppearance 会换（放一处，别让两条路各换一次）。
         _config = _config.WithCurrentProfile(profile);
         Persist();
-        _lastError = null;
+        ShowReadingMessage(null);
         ApplyAppearance();
     }
 
@@ -362,9 +371,54 @@ internal sealed class AppHost : IDisposable
         ApplyAppearance();
     }
 
-    public void ApplyServerAddress(string address)
+    /// <summary>服务端当前的可用状态。徽章与面板都读这一份，不各自去问一遍。</summary>
+    public ServerStatus Server { get; private set; } = ServerStatus.NotConfigured;
+
+    /// <summary>状态变了。书架页订阅它刷徽章，于是不必轮询。</summary>
+    public event Action? ServerStatusChanged;
+
+    private void SetServerStatus(ServerStatus status)
     {
-        var normalized = address.Trim();
+        // record 是值相等：Testing → Testing 这种重复推送在这里就被吃掉了。
+        if (Server == status)
+        {
+            return;
+        }
+
+        Server = status;
+        ServerStatusChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// 实际用到服务端时发现够不着，就把徽章改成「连接失败」。
+    ///
+    /// 有这个，徽章才不必靠轮询保持真实：用户真正撞上问题的那一刻它就变色了，
+    /// 而不是等他下次想起来点「重连」。反过来说，它也只在<b>够不着</b>时变色——
+    /// 服务端答了话只是答得不对，不该画成红的（见 LegadoClient.IsConnectivityFailure）。
+    /// </summary>
+    private void NoteServerFailure(string? message)
+    {
+        if (LegadoClient.IsConnectivityFailure(message))
+        {
+            SetServerStatus(new ServerStatus(ServerState.Unreachable, message!));
+        }
+    }
+
+    public bool ApplyServerAddress(string address, out string error)
+    {
+        if (!ServerAddress.TryNormalize(address, out var normalized, out error))
+        {
+            return false;
+        }
+
+        // 值没变就到此为止。后面那一串都是有副作用的：重建客户端会扔掉旧连接、
+        // 刷新书架会重新拉一遍、而「重接上次那本书」还会按配置里的锚点重开一次——
+        // 等于把正在读的位置往回拽。用户只是确认了一下地址，不该有这些动静。
+        if (normalized == _config.Behavior.ServerAddress)
+        {
+            return true;
+        }
+
         _config = _config.WithBehavior(_config.Behavior with { ServerAddress = normalized });
         Persist();
 
@@ -391,6 +445,8 @@ internal sealed class AppHost : IDisposable
         {
             _ = ResumeLastBookAsync();
         }
+
+        return true;
     }
 
     private static HttpClient BuildHttpClient(string address)
@@ -902,19 +958,59 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        var shelf = await FetchShelfAsync();
-        if (!shelf.IsSuccess || shelf.Value is null)
+        // 本地书不看书架、更不看网络：它要的东西全是本地的（书目在内存里的 library.json，
+        // 进度在自己的配置里）。以前这里无条件先 await 整张书架（含 web 那一路），
+        // 于是「打开上次那本本地书」被一个远程资源门禁住了——本地 2 ms 就绪，却要等
+        // web 往返、甚至等它超时，才肯交出来。
+        var targetIsLocal = _localSource.Contains(target);
+
+        if (targetIsLocal)
         {
-            _lastError = shelf.ErrorMessage;
-            _reading?.ShowMessage(_lastError);
+            var local = await _localSource.GetBookshelfAsync();
+            if (local.Value?.FirstOrDefault(b => b.BookUrl == target) is { } localBook)
+            {
+                await OpenBookAsync(new ShelfEntry(await WithLocalProgressAsync(localBook), BookSourceKind.Local));
+                return;
+            }
+
+            // 是本地 key 却不在书库里，只有一个解释：这本书被删了。
+            // 这跟服务端毫无关系，别再往下走一趟网络去「确认」。
+            ShowReadingMessage("上次阅读的书籍已不在书架中");
             return;
         }
 
-        var entry = shelf.Value.FirstOrDefault(e => e.Book.BookUrl == target);
+        // 剩下的是 web 书。它没法不依赖服务端，但也没必要陪着常规预算干等：
+        // 先用探活那套短预算（4 秒、不重试）确认服务端在不在。
+        // 不在就立刻给一条出路，而不是让用户对着白窗口等「60 秒超时 × 4 次尝试」。
+        // 探活最长 4 秒，而这期间阅读窗已经显示出来了。先让它自己说明在等什么，
+        // 而不是留一页空白让人以为卡住了——探完这句会被结论覆盖掉，成功时被清掉。
+        ShowReadingMessage("正在检测服务端连接……");
+
+        var server = await ProbeAsync();
+        if (server.State != ServerState.Connected)
+        {
+            ShowReadingMessage(server.State == ServerState.NotConfigured
+                ? "上次阅读的是服务端书籍，但尚未配置服务端地址。请在书架页选择其他书籍，或配置服务端地址。"
+                : $"{server.Detail} 上次阅读的是服务端书籍，暂时无法打开。请在书架页选择其他书籍，或检查服务端配置。");
+            // 这里不打开管理窗：OpenManage 会把阅读窗 ForceHide 掉（"两个窗口不叠着"是本来的设计），
+            // 那等于把刚写上去的提示立刻藏起来，用户根本读不到。
+            // 要去书架有面板里的「书架」按钮，让人自己决定。
+            return;
+        }
+
+        var shelf = await FetchShelfAsync();
+        var entry = shelf.Entries.FirstOrDefault(e => e.Book.BookUrl == target);
+
         if (entry is null)
         {
-            _lastError = "上次读的那本书已经不在书架上了";
-            OpenManage(ManagePage.Bookshelf);
+            // 名单不完整时别说「书没了」：web 那一路可能压根没读到，书还在服务端上。
+            if (shelf.WebError is not null)
+            {
+                ShowReadingMessage(shelf.WebError);
+                return;
+            }
+
+            ShowReadingMessage("上次阅读的书籍已不在书架中");
             return;
         }
 
@@ -966,13 +1062,19 @@ internal sealed class AppHost : IDisposable
             anchorPosMapper);
         if (!outcome.IsSuccess)
         {
-            _lastError = outcome.ErrorMessage;
             _lastFailedAction = () => OpenBookAsync(entry);
-            _reading?.ShowMessage(_lastError);
+            ShowReadingMessage(outcome.ErrorMessage);
+
+            // web 书取不到多半就是够不着服务端；本地书失败与网络无关，不该动徽章。
+            if (entry.Kind == BookSourceKind.Web)
+            {
+                NoteServerFailure(outcome.ErrorMessage);
+            }
+
             return;
         }
 
-        _lastError = null;
+        ShowReadingMessage(null);
         UpdateBehavior(_config.Behavior with { LastBookUrl = book.BookUrl });
         PersistAnchor();
 
@@ -1059,8 +1161,7 @@ internal sealed class AppHost : IDisposable
 
         if (migrated is null)
         {
-            _lastError = migrationFailedMessage;
-            _reading?.ShowMessage(_lastError);
+            ShowReadingMessage(migrationFailedMessage);
             return false;
         }
 
@@ -1084,16 +1185,30 @@ internal sealed class AppHost : IDisposable
 
     private async Task NavigateAsync(Func<Task<OpenOutcome>> navigation)
     {
-        var outcome = await navigation();
-        if (!outcome.IsSuccess)
+        // 阅读窗先于书出现（Start 里 SyncVisibility 在前，开书是 fire-and-forget），
+        // 那几毫秒里用户已经点得了、滚得动。这时候的翻页请求不是失败，是「还没到时候」：
+        // 走错误通道会在正文已经画出来之后还盖着一句「还没有打开书」，还挂个重试入口。
+        if (!_session.CanNavigate)
         {
-            _lastError = outcome.ErrorMessage;
-            _lastFailedAction = () => NavigateAsync(navigation);
-            _reading?.ShowMessage(_lastError);
             return;
         }
 
-        _lastError = null;
+        var outcome = await navigation();
+        if (!outcome.IsSuccess)
+        {
+            _lastFailedAction = () => NavigateAsync(navigation);
+            ShowReadingMessage(outcome.ErrorMessage);
+
+            // 手上这本不是本地书，说明这一枪是打向服务端的。
+            if (!IsLocalBook(_session.CurrentBook))
+            {
+                NoteServerFailure(outcome.ErrorMessage);
+            }
+
+            return;
+        }
+
+        ShowReadingMessage(null);
         _reading?.RenderPage();
         PersistAnchor();
         RequestProgressWrite(force: false);
@@ -1204,13 +1319,22 @@ internal sealed class AppHost : IDisposable
     // ---- 给管理窗用的取数口子 ----
 
     /// <summary>
-    /// 书架：web 书架与本地书合并。web 那边读不到不算失败——本地书还在，只是服务端
-    /// 暂时没开；两边都空而 web 又报错时，才把错误交给界面。
+    /// 一次书架快照。列表与错误走<b>两条路</b>：这既是流式的前提，也是本来就有的事实——
+    /// web 那边读不到从来不算「书架读取失败」，本地书还在。
+    ///
+    /// 以前这个区分是靠返回值里一句特殊的失败勉强表达的（本地空 + web 报错才 Fail），
+    /// 而流式发出去的第一批根本没法回头改口。现在失败从列表里拿出来了，由徽章负责显示，
+    /// 列表就永远是「实际拿到了什么」。
     /// </summary>
-    public async Task<LegadoResult<IReadOnlyList<ShelfEntry>>> FetchShelfAsync()
+    public readonly record struct ShelfSnapshot(IReadOnlyList<ShelfEntry> Entries, string? WebError);
+
+    /// <summary>
+    /// 本地书这一路。永远成功：它是内存里的 library.json，没有 I/O，也没有网络。
+    /// 单独开一个口子，是为了让书架页能把它<b>立刻</b>画出来，而不是等 web 一起。
+    /// </summary>
+    public async Task<IReadOnlyList<ShelfEntry>> FetchLocalShelfAsync()
     {
         var entries = new List<ShelfEntry>();
-        string? webError = null;
 
         var local = await _localSource.GetBookshelfAsync();
         if (local.IsSuccess && local.Value is not null)
@@ -1221,25 +1345,42 @@ internal sealed class AppHost : IDisposable
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+        return entries;
+    }
+
+    /// <summary>
+    /// web 书架这一路。慢，而且可能失败——所以它单独一个口子，
+    /// 让调用方自己决定「等它」还是「先把本地书摆出来」。
+    /// </summary>
+    /// <returns>拿到的书；拿不到就是空列表加一句原因。它<b>不是异常</b>，也不是列表的失败。</returns>
+    public async Task<(IReadOnlyList<ShelfEntry> Entries, string? Error)> FetchWebShelfAsync(
+        CancellationToken cancellationToken = default)
+    {
+        // 没配地址不是「读不到」，是「本来就没有这一路」——那不算错误，也就没有理由写进徽章。
+        if (string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
         {
-            var web = await _webSource.GetBookshelfAsync();
-            if (web.IsSuccess && web.Value is not null)
-            {
-                entries.AddRange(web.Value.Select(b => new ShelfEntry(b, BookSourceKind.Web)));
-            }
-            else
-            {
-                webError = web.ErrorMessage;
-            }
+            return ([], null);
         }
 
-        if (entries.Count == 0 && webError is not null)
+        var web = await _webSource.GetBookshelfAsync(cancellationToken);
+        if (web.IsSuccess && web.Value is not null)
         {
-            return LegadoResult<IReadOnlyList<ShelfEntry>>.Fail(webError);
+            return (web.Value.Select(b => new ShelfEntry(b, BookSourceKind.Web)).ToList(), null);
         }
 
-        return LegadoResult<IReadOnlyList<ShelfEntry>>.Ok(entries);
+        // 顺手把徽章改成「连接失败」——用户不必等自己去点重连。
+        NoteServerFailure(web.ErrorMessage);
+        return ([], web.ErrorMessage);
+    }
+
+    /// <summary>两路合起来一次拿全。给「恢复上次那本书」用：它要在一份完整名单里找。</summary>
+    public async Task<ShelfSnapshot> FetchShelfAsync(CancellationToken cancellationToken = default)
+    {
+        var local = await FetchLocalShelfAsync();
+        var (web, error) = await FetchWebShelfAsync(cancellationToken);
+
+        // 本地在前、web 追加在后——与原来一致，所以改成流式不会打乱书架上的顺序。
+        return new ShelfSnapshot([.. local, .. web], error);
     }
 
     /// <summary>
@@ -1376,25 +1517,13 @@ internal sealed class AppHost : IDisposable
     /// <summary>手里这本书是不是书库里的。是的话换服务端地址不该动它。</summary>
     private bool IsLocalBook(Book? book) => book is not null && _localSource.Contains(book.BookUrl);
 
-    public async Task<string> TestConnectionAsync()
-    {
-        if (string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
-        {
-            return LegadoClient.MissingAddress;
-        }
-
-        var result = await _webSource.GetBookshelfAsync();
-        return result.IsSuccess
-            ? $"连上了，书架上有 {result.Value?.Count ?? 0} 本书"
-            : $"连不上：{result.ErrorMessage}";
-    }
 
     /// <summary>重来一次刚才失败的请求，而不是让用户自己去猜哪里可以点。</summary>
     public async Task RetryAsync()
     {
         var action = _lastFailedAction;
         _lastFailedAction = null;
-        _reading?.ShowMessage(null);
+        ShowReadingMessage(null);
 
         if (action is not null)
         {
@@ -1405,19 +1534,102 @@ internal sealed class AppHost : IDisposable
         await ResumeLastBookAsync();
     }
 
-    private async Task ProbeServerAsync()
+    /// <summary>
+    /// 探活的一次性预算：短，而且<b>不重试</b>。
+    ///
+    /// 可以这么短，是因为这是给「徽章」用的判断，而用户就坐在旁边——连不上他点一下就能重来。
+    /// 自动重试在这里是错的：它把等待从「一次往返」放大成「往返 × 重试次数」，
+    /// 放大出来的那几十秒里用户什么都做不了，而结局与第一次完全相同。
+    ///
+    /// 只压缩探活。真正取数（书架、章节正文）仍走常规预算：弱网下把正文也按 4 秒判死，
+    /// 会把本来读得完的书变成读不完。
+    /// </summary>
+    private static readonly LegadoClientOptions ProbeOptions = new()
     {
-        // 地址是可选配置：空着不叫「连不上」，也没什么可探的——本地书不需要它。
-        if (string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+        Timeout = TimeSpan.FromSeconds(4),
+        RetryDelays = [],
+    };
+
+    /// <summary>正在飞的那一次探活。完成之后自然失效，不需要谁去清它。</summary>
+    private Task<ServerStatus>? _probeInFlight;
+
+    /// <summary>
+    /// 探一次服务端。
+    ///
+    /// 传 addressOverride 就试那个地址（面板里「测试连通性」用），不给就试已保存的地址。
+    /// <b>只有后者会改徽章</b>：试一个还没保存的地址，不该动「当前配置好不好用」这个结论。
+    /// </summary>
+    public Task<ServerStatus> ProbeAsync(string? addressOverride = null, CancellationToken cancellationToken = default)
+    {
+        // 试草稿地址探的是另一个目标，不能拿别人的结论顶替，所以它从不共享。
+        if (addressOverride is not null)
         {
-            return;
+            return ProbeCoreAsync(addressOverride, updatesBadge: false, cancellationToken);
         }
 
-        var message = await TestConnectionAsync();
-        if (message.StartsWith("连不上", StringComparison.Ordinal))
+        // 「启动时的自动探测」和「恢复上次那本 web 书之前的探测」是同一件事，而且会同时发生。
+        // 共用一次在途请求：对同一个地址同时打两枪没有意义，还会让徽章闪。
+        if (_probeInFlight is { IsCompleted: false } flying)
         {
-            _manage?.MarkServerUnreachable(message);
+            return flying;
         }
+
+        var probe = ProbeCoreAsync(null, updatesBadge: true, cancellationToken);
+        _probeInFlight = probe;
+        return probe;
+    }
+
+    private async Task<ServerStatus> ProbeCoreAsync(
+        string? addressOverride,
+        bool updatesBadge,
+        CancellationToken cancellationToken)
+    {
+        var address = addressOverride ?? _config.Behavior.ServerAddress;
+
+        if (!ServerAddress.TryNormalize(address, out var normalized, out var error))
+        {
+            var invalid = new ServerStatus(ServerState.Unreachable, error);
+            if (updatesBadge)
+            {
+                SetServerStatus(invalid);
+            }
+
+            return invalid;
+        }
+
+        // 地址是可选的：空着不叫「连不上」，它就是「只用本地书」。
+        if (normalized.Length == 0)
+        {
+            if (updatesBadge)
+            {
+                SetServerStatus(ServerStatus.NotConfigured);
+            }
+
+            return ServerStatus.NotConfigured;
+        }
+
+        if (updatesBadge)
+        {
+            SetServerStatus(ServerStatus.Testing);
+        }
+
+        // 每次探测单开一个 HttpClient：它的 BaseAddress 就是这次要试的地址，
+        // 于是探测与「当前配置」解耦——换地址的半路上探测也不会串味。
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+        http.BaseAddress = new Uri(normalized);
+        var probe = new LegadoClient(http, ProbeOptions);
+        var result = await probe.GetBookshelfAsync(cancellationToken);
+
+        var status = result.IsSuccess
+            ? new ServerStatus(ServerState.Connected, $"连接正常，服务端书架共 {result.Value?.Count ?? 0} 本书。")
+            : new ServerStatus(ServerState.Unreachable, result.ErrorMessage);
+
+        if (updatesBadge)
+        {
+            SetServerStatus(status);
+        }
+
+        return status;
     }
 
     public void RequestExit()

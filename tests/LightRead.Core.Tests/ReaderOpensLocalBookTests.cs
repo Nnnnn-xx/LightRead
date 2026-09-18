@@ -73,6 +73,32 @@ public sealed class ReaderOpensLocalBookTests : IDisposable
         Assert.Equal("第 2 节", session.ChapterTitle);
     }
 
+    [Fact]
+    public async Task 还没打开书时不算能翻页()
+    {
+        const string text = "第一章 开始\n正文内容在这里\n";
+        var source = new LocalBookSource(LibraryRoot);
+        await source.ImportAsync([WriteInbox("夜的命名术.txt", text)]);
+        var book = Assert.Single((await source.GetBookshelfAsync()).Value!);
+
+        var session = new ReaderSession(source, new FakeMeasurer());
+
+        // 窗口先于书出现，那几毫秒里用户已经点得了。界面层就是拿这个判据把
+        // 「还没到时候」和真正的失败分开的，所以它必须与两个翻页入口的前提一致。
+        Assert.False(session.CanNavigate);
+        Assert.False(session.HasBook);
+
+        // 前提不成立时，翻页给出的是同一句失败——这是 Core 的契约。
+        var outcome = await session.NextPageAsync();
+        Assert.False(outcome.IsSuccess);
+        Assert.Equal("还没有打开书", outcome.ErrorMessage);
+
+        await session.OpenAsync(book, ReadingAnchor.Start, new PageBox(10, 3), new SanitizerOptions());
+
+        Assert.True(session.CanNavigate);
+        Assert.True(session.HasBook);
+    }
+
     private string WriteInbox(string fileName, string content)
     {
         var inbox = Path.Combine(_sandbox, "inbox");

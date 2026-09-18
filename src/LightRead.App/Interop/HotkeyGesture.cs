@@ -2,7 +2,7 @@ using LightRead.App.Interop;
 
 namespace LightRead.App.Interop;
 
-/// <summary>一个全局快捷键组合。</summary>
+/// <summary>一条快捷键的键位。Modifiers 为 0 就是裸键——翻页翻章默认就是裸方向键。</summary>
 internal readonly record struct HotkeyGesture(uint Modifiers, uint VirtualKey)
 {
     private static readonly Dictionary<string, uint> NamedKeys = new(StringComparer.OrdinalIgnoreCase)

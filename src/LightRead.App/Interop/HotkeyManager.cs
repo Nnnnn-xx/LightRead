@@ -23,9 +23,10 @@ internal enum HotkeyAction
 }
 
 /// <summary>
-/// 六个全局快捷键。跑在一个隐藏的消息窗口上，所以跟两个可见窗口是不是显示着完全无关——
-/// 总开关与管理窗两个是常驻的：一个能把被关掉的阅读窗放回来，
-/// 一个能把不在任务栏的管理窗叫回来。
+/// 跑在一个隐藏的消息窗口上，所以跟两个可见窗口是不是显示着完全无关。
+/// 六条快捷键分两档：总开关与管理窗是常驻的——一个能把被关掉的阅读窗放回来，
+/// 一个能把不在任务栏的管理窗叫回来；翻页翻章四条只跟着阅读页的可见性走
+/// （见 <see cref="SetNavigationEnabled"/>），阅读页一藏就把按键还给系统。
 /// </summary>
 internal sealed class HotkeyManager : IDisposable
 {
@@ -44,6 +45,7 @@ internal sealed class HotkeyManager : IDisposable
     private int _nextId = 1;
     private BehaviorConfig? _applied;
     private bool _suspended;
+    private bool _navigationEnabled;
 
     public HotkeyManager()
     {
@@ -72,10 +74,16 @@ internal sealed class HotkeyManager : IDisposable
         var failures = new List<string>();
         Bind(HotkeyAction.MasterSwitch, behavior.MasterSwitchHotkey, failures);
         Bind(HotkeyAction.ManageWindow, behavior.ManageWindowHotkey, failures);
-        Bind(HotkeyAction.PreviousPage, behavior.PreviousPageHotkey, failures);
-        Bind(HotkeyAction.NextPage, behavior.NextPageHotkey, failures);
-        Bind(HotkeyAction.PreviousChapter, behavior.PreviousChapterHotkey, failures);
-        Bind(HotkeyAction.NextChapter, behavior.NextChapterHotkey, failures);
+
+        // 翻页翻章这四条只在阅读页显示着的时候拿在手上。这里必须照着当前可见性来，
+        // 不能一律注册再等下一次 SetNavigationEnabled 纠正：设置页每改一次快捷键就会
+        // 重新 Apply，而它之后不一定跟着一次可见性同步，结果是阅读页藏着的时候
+        // 方向键被全局吞掉。
+        var navigation = _navigationEnabled;
+        Bind(HotkeyAction.PreviousPage, behavior.PreviousPageHotkey, failures, navigation);
+        Bind(HotkeyAction.NextPage, behavior.NextPageHotkey, failures, navigation);
+        Bind(HotkeyAction.PreviousChapter, behavior.PreviousChapterHotkey, failures, navigation);
+        Bind(HotkeyAction.NextChapter, behavior.NextChapterHotkey, failures, navigation);
 
         _applied = behavior;
         Failures = failures;
@@ -88,6 +96,9 @@ internal sealed class HotkeyManager : IDisposable
     /// </summary>
     public void SetNavigationEnabled(bool enabled)
     {
+        // 记下来：之后任何一次 Apply（比如在设置页改了键位）都得照着它决定装不装。
+        _navigationEnabled = enabled;
+
         // 录入期间所有热键都被摘掉了，这时候不要按可见性把它们装回来。
         if (_suspended)
         {
@@ -127,7 +138,7 @@ internal sealed class HotkeyManager : IDisposable
         _sink.Dispose();
     }
 
-    private void Bind(HotkeyAction action, string? gestureText, List<string> failures)
+    private void Bind(HotkeyAction action, string? gestureText, List<string> failures, bool register = true)
     {
         if (!_ids.TryGetValue(action, out var id))
         {
@@ -138,7 +149,13 @@ internal sealed class HotkeyManager : IDisposable
 
         if (!HotkeyGesture.TryParse(gestureText, out var gesture))
         {
-            failures.Add($"{Describe(action)}：{gestureText} 不是合法的键位");
+            failures.Add($"{Label(action)}：{gestureText} 不是合法的键位");
+            return;
+        }
+
+        if (!register)
+        {
+            // 只占着 id，不真的注册：等阅读页显示出来时 SetNavigationEnabled 再装。
             return;
         }
 
@@ -149,7 +166,7 @@ internal sealed class HotkeyManager : IDisposable
         }
 
         _registered.Remove(action);
-        failures.Add($"{Describe(action)}：{gestureText} 已经被别的程序占用了");
+        failures.Add($"{Label(action)}：{gestureText} 已经被别的程序占用了");
     }
 
     private bool TryRegister(int id, HotkeyAction action, BehaviorConfig behavior)
@@ -221,7 +238,12 @@ internal sealed class HotkeyManager : IDisposable
         }
     }
 
-    private static string Describe(HotkeyAction action) => action switch
+    /// <summary>
+    /// 这条快捷键叫什么。它是这些名字的<b>唯一</b>来源：
+    /// 设置页的行标签、回填字典的键、注册失败提示都用它，
+    /// 于是「界面上的名字」和「报错里的名字」不可能再各说各话。
+    /// </summary>
+    public static string Label(HotkeyAction action) => action switch
     {
         HotkeyAction.MasterSwitch => "总开关",
         HotkeyAction.ManageWindow => "管理窗",

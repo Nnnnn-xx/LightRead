@@ -45,6 +45,15 @@ internal sealed class ManagePalette
 
     public SolidColorBrush WebBadge { get; } = new();
 
+    /// <summary>
+    /// 服务端状态徽章的那颗点。单独开键、不复用 SwitchOn / Warning：
+    /// 开关的绿得能在深色下当胶囊底色（要暗），而这里要的是一颗一眼可辨的小点（要亮），
+    /// 两者的明度要求正好相反，共用一个值必然有一头不对。
+    /// </summary>
+    public SolidColorBrush StatusOk { get; } = new();
+
+    public SolidColorBrush StatusBad { get; } = new();
+
     public SolidColorBrush CurrentChapter { get; } = new();
 
     public SolidColorBrush ErrorSurface { get; } = new();
@@ -118,6 +127,8 @@ internal sealed class ManagePalette
             Set(CoverPlaceholder, 0xE2, 0xE2, 0xE2);
             Set(LocalBadge, 0xD5, 0xE7, 0xF8);
             Set(WebBadge, 0xE5, 0xDC, 0xF7);
+            Set(StatusOk, 0x2E, 0x7D, 0x32);
+            Set(StatusBad, 0xC6, 0x28, 0x28);
             Set(ErrorSurface, 0xFD, 0xE7, 0xE7);
             Set(SwitchOff, 0xE2, 0xE2, 0xE2);
             // 浅色下用绿 300（#81C784）。不用更浅的绿 200：那个亮度（对比度 ≈ 1.35）
@@ -138,6 +149,8 @@ internal sealed class ManagePalette
             Set(CoverPlaceholder, 0x3A, 0x3A, 0x3A);
             Set(LocalBadge, 0x2A, 0x4A, 0x70);
             Set(WebBadge, 0x4A, 0x3A, 0x7A);
+            Set(StatusOk, 0x66, 0xBB, 0x6A);
+            Set(StatusBad, 0xEF, 0x53, 0x50);
             Set(ErrorSurface, 0x5A, 0x28, 0x28);
             Set(SwitchOff, 0x3A, 0x3A, 0x3A);
             // 深色下同一颗绿要压深一档：浅绿铺在 #2C2C2C 上会变成一颗很亮的胶囊。

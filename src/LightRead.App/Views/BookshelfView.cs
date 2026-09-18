@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using LightRead.App.Services;
 using LightRead.Core.Legado;
 using LightRead.Core.Sources;
@@ -33,9 +34,12 @@ internal sealed class BookshelfView : Grid
     private readonly StackPanel _rows = new();
 
     private IReadOnlyList<ShelfEntry> _books = [];
-    private bool _loading;
+    /// <summary>这一次刷新的取消牌。新的刷新会把它按掉，于是旧的那一腿不再往界面上写。</summary>
+    private CancellationTokenSource? _refreshCancellation;
     private readonly Button _refresh = new();
     private readonly Button _import = new();
+
+    private readonly Brush _warning;
 
     private readonly StackPanel _tabs = new();
     // 三个标签只往里加、只整条遍历，从不按键取，所以是列表不是字典。
@@ -54,6 +58,7 @@ internal sealed class BookshelfView : Grid
         WebBadge = palette.WebBadge;
         _surface = palette.Surface;
         _border = palette.Border;
+        _warning = palette.Warning;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -122,11 +127,12 @@ internal sealed class BookshelfView : Grid
         Children.Add(_status);
 
         // 「前往设置」属于那条提示，所以跟在提示下面，而不是挤在搜索栏旁边。
-        _goToSettings.Content = "前往设置";
+        _goToSettings.Content = "配置服务端";
         _goToSettings.HorizontalAlignment = HorizontalAlignment.Left;
         _goToSettings.Margin = new Thickness(0, 2, 0, 8);
         _goToSettings.Visibility = Visibility.Collapsed;
-        _goToSettings.Click += (_, _) => _host.OpenManage(ManagePage.Settings);
+        // 服务端地址住在页面头那颗徽章的面板里，展开在管理窗那一层。
+        _goToSettings.Click += (_, _) => _host.Manage?.OpenServerPanel();
         SetRow(_goToSettings, 2);
         Children.Add(_goToSettings);
 
@@ -138,62 +144,85 @@ internal sealed class BookshelfView : Grid
 
     public async Task RefreshAsync()
     {
-        if (_loading)
-        {
-            return;
-        }
-
-        // 没有服务端地址也能用：本地书照常列出来。地址空着只是少了一路书源，
-        // 不该让整页变成一句错误。所以这里不再提前返回，只把「去哪儿填」提示出来。
-        var hasServer = !string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress);
-        _goToSettings.Visibility = hasServer ? Visibility.Collapsed : Visibility.Visible;
+        // 这一次刷新顶掉上一次。地址刚换过时，在途的那一腿取的是旧地址的书；
+        // 让它把结果追加进来，就是把两个服务端的书架混在一起。
+        _refreshCancellation?.Cancel();
+        _refreshCancellation = new CancellationTokenSource();
+        var token = _refreshCancellation.Token;
 
         _search.IsEnabled = true;
         _refresh.Visibility = Visibility.Visible;
-        _goToSettings.Visibility = Visibility.Collapsed;
 
-        _loading = true;
         try
         {
-            _status.Text = "正在读取书架……";
-            var result = await _host.FetchShelfAsync();
+            // 本地这一路永远是内存里的事，先把它画出来。
+            // 以前这里得等 web 一起返回，于是「读自己的本地书」被一个远程资源门禁住了：
+            // 服务端慢它就白着，服务端没配也得陪着等。
+            _status.Text = "正在读取本地书……";
+            var local = await _host.FetchLocalShelfAsync();
+            _books = local;
+            UpdateStatus();
+            RenderRows();
 
-            if (!result.IsSuccess || result.Value is null)
+            // web 那一路慢，而且可能失败。失败归徽章，不归这个列表——
+            // 列表永远是「实际拿到了什么」，不必替服务端道歉。
+            var (web, _) = await _host.FetchWebShelfAsync(token);
+            if (token.IsCancellationRequested)
             {
-                // 和"没填地址"用同一套表达：说清楚原因，并给一个去设置页的入口。
-                // 区别是这里保留「刷新」——地址可能是对的，只是服务暂时没开。
-                _books = [];
-                _rows.Children.Clear();
-                _status.Text = $"读不到书架：{result.ErrorMessage}";
-                _search.IsEnabled = false;
-                _refresh.Visibility = Visibility.Visible;
-                _goToSettings.Visibility = Visibility.Visible;
                 return;
             }
 
-            _books = result.Value;
-            // 装载成功就不报数了：书就摆在眼前，再写一句"书架上有 N 本书"是噪音。
-            // 空书架那句要留——否则整页空白，看不出是"没有书"还是"没加载"。
-            // 空着就把整行收起来。原来只清文字、行还在，它自己的 margin
-            // 加上表头的下边距，就在搜索框和卡片之间留出一道空隙。
-            // 索引重建那句话优先于其余状态：用户刚经历「书全不见了」，这一句是他唯一能看到的解释。
-            _status.Text = _host.LibraryNote.Length > 0
-                ? _host.LibraryNote
-                : _books.Count > 0
-                    ? (hasServer ? string.Empty : "尚未配置服务端地址，只显示本地书。")
-                    : (hasServer
-                        ? "书架还是空的。点「导入」加本地书，或换个服务端地址。"
-                        : "还没有书。导入本地书，或到设置里填服务端地址。");
-            _status.Visibility = string.IsNullOrEmpty(_status.Text)
-                ? Visibility.Collapsed
-                : Visibility.Visible;
+            _books = [.. local, .. web];
+            UpdateStatus();
             RenderRows();
-            await LoadCoversAsync();
+            await LoadCoversAsync(token);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            _loading = false;
+            // 被更新的一次刷新顶掉了，正常收场。
         }
+    }
+
+    /// <summary>
+    /// 状态行只说「列表本身」的事。服务端好不好由徽章负责——这就是把失败从列表里
+    /// 拿出来之后得到的简化：以前这一行要同时承担三种意思（索引重建 / 没配地址 / 读不到）。
+    /// </summary>
+    private void UpdateStatus()
+    {
+        // 配置写不进去排在最前面：那是唯一一种「界面一切正常、但你改什么都不会留下」的状态。
+        // 这条提示原来住在设置页服务端那一栏里，那一栏搬走之后它就没地方待了——
+        // 放在书架页比原来更好：这里是人一进来就看得见的地方。
+        var saveFailed = _host.LastSaveFailed;
+
+        if (saveFailed)
+        {
+            _status.Text = $"配置写入失败：{_host.LastSaveError}";
+        }
+        // 其次是索引重建那句话：用户刚经历「书全不见了」，这一句是他唯一能看到的解释。
+        else if (_host.LibraryNote.Length > 0)
+        {
+            _status.Text = _host.LibraryNote;
+        }
+        else if (_books.Count > 0)
+        {
+            // 书就摆在眼前，再写一句「书架上有 N 本书」是噪音。
+            _status.Text = string.Empty;
+        }
+        else
+        {
+            _status.Text = "书架为空。可通过「导入」添加本地书，或在页面头的「服务端」中配置服务端。";
+        }
+
+        _status.Foreground = saveFailed ? _warning : Dim;
+
+        _status.Visibility = string.IsNullOrEmpty(_status.Text)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+        // 只在书架空着的时候摆这条入口，免得挤在列表上方。
+        _goToSettings.Visibility = _books.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void RenderRows()
@@ -516,11 +545,24 @@ internal sealed class BookshelfView : Grid
         _status.Text = string.Join("，", parts);
     }
 
-    private async Task LoadCoversAsync()
+    private async Task LoadCoversAsync(CancellationToken cancellationToken)
     {
+        // 先抄一份快照再进循环。这一趟要跨越几十次 await，而 _rows 随时会被重画——
+        // 下一次刷新、搜索框敲一个字、切一下标签，都会走 RenderRows() → Children.Clear()。
+        // 直接枚举 _rows.Children，await 回来那一步的 MoveNext 就撞上「集合已更改」；
+        // 而 RefreshAsync 是 fire-and-forget 起来的，异常没人观察，最后只能以未观察异常的
+        // 身份写进 crash.log（2026-09-18 那条就是这个）。
+        // 快照里的行即使已经被换掉也不要紧：往一个已经脱离视觉树的 Border 上贴封面，
+        // 结果只是那张图没人看得见。
+        var rows = _rows.Children.OfType<Button>().ToList();
+
         // 串行取封面：那个服务本来就脆，别一下子并发几十个请求。
-        foreach (var child in _rows.Children.OfType<Button>())
+        foreach (var child in rows)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
             if (child.Content is not Grid layout ||
                 layout.Children.OfType<Border>().FirstOrDefault() is not { } cover ||
                 cover.Tag is not Book book ||

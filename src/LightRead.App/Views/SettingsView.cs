@@ -12,7 +12,7 @@ using LightRead.Core.Rules;
 namespace LightRead.App.Views;
 
 /// <summary>
-/// 设置页：分四个 tab——常规 / 外观 / 快捷键 / 服务端。
+/// 设置页：常规 / 外观 / 快捷键 / 目录规则 各一栏。
 ///
 /// tab 条是手写的按钮条，不用 WPF 自带的 TabControl：它的选中态模板把背景写死成系统窗口色，
 /// 深色模式下会变成一块白，要压下去得整块换 ControlTemplate，代价大于收益。
@@ -62,9 +62,8 @@ internal sealed class SettingsView : Grid
     private readonly TextBox _footerMarginRight = new();
     private readonly TextBox _footerMarginBottom = new();
     private readonly TextBlock _hotkeyStatus = new();
-    private readonly TextBlock _connectionStatus = new();
-    private readonly TextBox _address = new();
-    private readonly Dictionary<string, HotkeyBox> _hotkeyBoxes = new();
+
+    private readonly Dictionary<HotkeyAction, HotkeyBox> _hotkeyBoxes = new();
     private readonly TextBox _fallbackChunkBox = new();
 
     private bool _suppress;
@@ -89,7 +88,7 @@ internal sealed class SettingsView : Grid
         _pages["常规"] = Wrap(BuildGeneralPage());
         _pages["外观"] = Wrap(BuildAppearancePage());
         _pages["快捷键"] = Wrap(BuildHotkeyPage());
-        _pages["服务端"] = Wrap(BuildServerPage());
+
         _pages["目录规则"] = Wrap(BuildTocRulePage());
         _suppress = false;
 
@@ -173,35 +172,18 @@ internal sealed class SettingsView : Grid
         _footerProgress.SelectedIndex = profile.Footer.ChapterProgressAsPercent ? 0 : 1;
         _fallbackChunkBox.Text = _host.Behavior.FallbackChunkChars.ToString(CultureInfo.InvariantCulture);
 
-        _address.Text = _host.Behavior.ServerAddress;
-        if (_host.LastSaveFailed)
-        {
-            _connectionStatus.Text = $"配置写入失败：{_host.LastSaveError}";
-        }
-        else if (string.IsNullOrWhiteSpace(_host.Behavior.ServerAddress))
-        {
-            _connectionStatus.Text = "尚未配置服务端地址（可不填：本地书不走网络）。";
-        }
 
-        _hotkeyBoxes["总开关"].Gesture = _host.Behavior.MasterSwitchHotkey;
-        _hotkeyBoxes["管理窗"].Gesture = _host.Behavior.ManageWindowHotkey;
-        _hotkeyBoxes["上一页"].Gesture = _host.Behavior.PreviousPageHotkey;
-        _hotkeyBoxes["下一页"].Gesture = _host.Behavior.NextPageHotkey;
-        _hotkeyBoxes["上一章"].Gesture = _host.Behavior.PreviousChapterHotkey;
-        _hotkeyBoxes["下一章"].Gesture = _host.Behavior.NextChapterHotkey;
+        _hotkeyBoxes[HotkeyAction.MasterSwitch].Gesture = _host.Behavior.MasterSwitchHotkey;
+        _hotkeyBoxes[HotkeyAction.ManageWindow].Gesture = _host.Behavior.ManageWindowHotkey;
+        _hotkeyBoxes[HotkeyAction.PreviousPage].Gesture = _host.Behavior.PreviousPageHotkey;
+        _hotkeyBoxes[HotkeyAction.NextPage].Gesture = _host.Behavior.NextPageHotkey;
+        _hotkeyBoxes[HotkeyAction.PreviousChapter].Gesture = _host.Behavior.PreviousChapterHotkey;
+        _hotkeyBoxes[HotkeyAction.NextChapter].Gesture = _host.Behavior.NextChapterHotkey;
         _hotkeyStatus.Text = _host.Hotkeys is { } hotkeys && hotkeys.Failures.Count > 0
             ? string.Join("；", hotkeys.Failures)
             : string.Empty;
     }
 
-    /// <summary>启动探测失败时把 web 地址标出来，并跳到服务端那一栏。</summary>
-    public void MarkServerUnreachable(string message)
-    {
-        // 不自动跳栏：你打开管理窗多半是想看书架，不该被拽到服务端去。
-        // 也不给输入框铺底色——启动探测每次都会跑，那层颜色纯属噪音。
-        // 只把原因记在状态行里，等你自己过来看。
-        _connectionStatus.Text = message;
-    }
 
     // ---- tab 条 ----
 
@@ -573,18 +555,18 @@ internal sealed class SettingsView : Grid
     private StackPanel BuildHotkeyPage()
     {
         var page = Page();
-        var group = Group("全局快捷键");
+        var group = Group("快捷键");
 
-        group.Children.Add(HotkeyRow("总开关", value => _host.Behavior with { MasterSwitchHotkey = value }));
-        group.Children.Add(HotkeyRow("管理窗", value => _host.Behavior with { ManageWindowHotkey = value }));
-        group.Children.Add(HotkeyRow("上一页", value => _host.Behavior with { PreviousPageHotkey = value }));
-        group.Children.Add(HotkeyRow("下一页", value => _host.Behavior with { NextPageHotkey = value }));
-        group.Children.Add(HotkeyRow("上一章", value => _host.Behavior with { PreviousChapterHotkey = value }));
-        group.Children.Add(HotkeyRow("下一章", value => _host.Behavior with { NextChapterHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.MasterSwitch, value => _host.Behavior with { MasterSwitchHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.ManageWindow, value => _host.Behavior with { ManageWindowHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.PreviousPage, value => _host.Behavior with { PreviousPageHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.NextPage, value => _host.Behavior with { NextPageHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.PreviousChapter, value => _host.Behavior with { PreviousChapterHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.NextChapter, value => _host.Behavior with { NextChapterHotkey = value }));
 
-        group.Children.Add(Hint("点击后按下组合键，Esc 取消。仅支持组合键，录入期间全局快捷键暂停响应。"));
+        group.Children.Add(Hint("点击后按下要用的键，Esc 取消。录入期间全局快捷键暂停响应。"));
         // 「管理窗」和翻页那几个不是一类：它跟总开关一样随时注册着。
-        group.Children.Add(Hint("前两条不看阅读页在不在：「管理窗」随时按得出来（它不在任务栏，被盖住或最小化了就靠它找回）；总开关关闭时，除它自己以外全部失效。"));
+        group.Children.Add(Hint("总开关与管理窗常驻，不看阅读页在不在：「管理窗」不在任务栏，被盖住或最小化了就靠它找回；总开关关闭时，其余快捷键全部失效。翻页翻章只在阅读页显示着的时候才占按键，阅读页一藏就把按键还给系统，所以默认给的是裸方向键。"));
         _hotkeyStatus.Foreground = _warning;
         _hotkeyStatus.TextWrapping = TextWrapping.Wrap;
         group.Children.Add(_hotkeyStatus);
@@ -592,7 +574,7 @@ internal sealed class SettingsView : Grid
         return page;
     }
 
-    private UIElement HotkeyRow(string label, Func<string, BehaviorConfig> change)
+    private UIElement HotkeyRow(HotkeyAction action, Func<string, BehaviorConfig> change)
     {
         var box = new HotkeyBox
         {
@@ -607,50 +589,10 @@ internal sealed class SettingsView : Grid
             },
         };
 
-        _hotkeyBoxes[label] = box;
-        return Wrap(label, box);
+        _hotkeyBoxes[action] = box;
+        return Wrap(HotkeyManager.Label(action), box);
     }
 
-    // ---- 服务端 ----
-
-    private StackPanel BuildServerPage()
-    {
-        var page = Page();
-        var group = Group("Legado Web 服务");
-
-        _address.Width = 320;
-        _address.LostFocus += (_, _) => CommitAddress();
-        _address.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter)
-            {
-                CommitAddress();
-            }
-        };
-
-        var row = Row("Web 地址");
-        row.Children.Add(_address);
-        row.Children.Add(Small("保存", CommitAddress));
-        row.Children.Add(Small("测试连通性", async () => _connectionStatus.Text = await _host.TestConnectionAsync()));
-        group.Children.Add(row);
-
-        group.Children.Add(Hint("Legado Web 服务根地址，例如 http://192.168.1.10:1122。可以不填——本地书不走网络。"));
-        _connectionStatus.Foreground = Dim;
-        _connectionStatus.TextWrapping = TextWrapping.Wrap;
-        group.Children.Add(_connectionStatus);
-        page.Children.Add(Card(group));
-        return page;
-    }
-
-    private void CommitAddress()
-    {
-        if (_suppress)
-        {
-            return;
-        }
-
-        _host.ApplyServerAddress(_address.Text);
-    }
 
     // ---- 小控件 ----
 

@@ -13,8 +13,8 @@ namespace LightRead.App.Views;
 
 /// <summary>
 /// 阅读窗：无边框、不进任务栏、不进 Alt+Tab、不被录屏捕获。
-/// 命中区域自外向内是：四周六像素交给系统原生缩放 → 顶部百分之二十长按拖动 →
-/// 其余区域左中右三等分（上一页 / 中键菜单 / 下一页），页脚那一行也算翻页区。
+/// 鼠标：四周六像素交给系统原生缩放；其余区域（页脚那一行也算）按下即准备拖动，
+/// 位移超过阈值才算拖，否则抬起时翻页——左键下一页、右键上一页，左右键同按唤出菜单。
 /// </summary>
 internal sealed class ReadingWindow : Window
 {
@@ -33,7 +33,7 @@ internal sealed class ReadingWindow : Window
     /// <summary>章节首页顶部的章节名。</summary>
     private readonly TextBlock _chapterHeading = new();
 
-    /// <summary>右键菜单的按钮。换配色时要跟着变，所以留一份引用。</summary>
+    /// <summary>菜单叠加层的按钮。换配色时要跟着变，所以留一份引用。</summary>
     private readonly List<Button> _hubButtons = [];
     private readonly PageRenderer _renderer = new();
     private readonly TextBlock _footer = new();
@@ -43,6 +43,7 @@ internal sealed class ReadingWindow : Window
     private readonly ChapterListOverlay _chapters;
     private readonly Border _message = new();
     private readonly Button _retry = new();
+    private readonly Button _openShelf = new();
     private readonly TextBlock _messageText = new();
     private Point _dragOrigin;
 
@@ -52,6 +53,9 @@ internal sealed class ReadingWindow : Window
     private bool _onboardingOpen;
     private bool _overlayConsumedClick;
     private bool _chaptersOpen;
+
+    /// <summary>左右键同按这一轮「和弦」是否已经处理过。</summary>
+    private bool _chordActive;
 
     public ReadingWindow(AppHost host)
     {
@@ -75,6 +79,7 @@ internal sealed class ReadingWindow : Window
         _root.MouseMove += OnRootMouseMove;
         _root.MouseLeftButtonDown += OnRootMouseDown;
         _root.MouseLeftButtonUp += OnRootMouseUp;
+        _root.MouseRightButtonDown += OnRootMouseRightButtonDown;
         _root.MouseWheel += OnRootMouseWheel;
         _root.MouseRightButtonUp += OnRootMouseRightButtonUp;
         _root.SizeChanged += (_, _) => _host.Relayout();
@@ -366,17 +371,35 @@ internal sealed class ReadingWindow : Window
         _messageText.TextWrapping = TextWrapping.Wrap;
         _messageText.Margin = new Thickness(10);
         _retry.Content = "重试";
-        _retry.Margin = new Thickness(10, 0, 10, 10);
         _retry.Padding = new Thickness(10, 3, 10, 3);
         _retry.Background = new SolidColorBrush(Color.FromArgb(255, 48, 48, 48));
         _retry.Foreground = Brushes.Gainsboro;
         _retry.BorderThickness = new Thickness(0);
-        _retry.HorizontalAlignment = HorizontalAlignment.Left;
         _retry.Click += (_, _) => _ = _host.RetryAsync();
+
+        // 「书架」和「重试」并排：失败之后人只有两条路——再试一次，或者换一本书。
+        // 以前只有「重试」，想换书得先把管理窗叫回来，而它不在任务栏，那并不容易。
+        _openShelf.Content = "书架";
+        _openShelf.Margin = new Thickness(6, 0, 0, 0);
+        _openShelf.Padding = new Thickness(10, 3, 10, 3);
+        _openShelf.Background = new SolidColorBrush(Color.FromArgb(255, 48, 48, 48));
+        _openShelf.Foreground = Brushes.Gainsboro;
+        _openShelf.BorderThickness = new Thickness(0);
+        _openShelf.Click += (_, _) => _host.OpenManage(ManagePage.Bookshelf);
+
+        // 外边距与左对齐搬到这一行上：两个按钮靠它对齐，各自不必再管。
+        var messageActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(10, 0, 10, 10),
+        };
+        messageActions.Children.Add(_retry);
+        messageActions.Children.Add(_openShelf);
 
         var messagePanel = new StackPanel();
         messagePanel.Children.Add(_messageText);
-        messagePanel.Children.Add(_retry);
+        messagePanel.Children.Add(messageActions);
 
         _message.Background = new SolidColorBrush(Color.FromArgb(220, 40, 40, 40));
         _message.Child = messagePanel;
@@ -423,8 +446,8 @@ internal sealed class ReadingWindow : Window
         stack.Children.Add(_hubTitle);
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        buttons.Children.Add(HubButton("目录", OpenChapterList));
         buttons.Children.Add(HubButton("书架", () => _host.OpenManage(ManagePage.Bookshelf)));
+        buttons.Children.Add(HubButton("目录", OpenChapterList));
         buttons.Children.Add(HubButton("设置", () => _host.OpenManage(ManagePage.Settings)));
         buttons.Children.Add(HubButton("退出程序", () => _host.RequestExit()));
         stack.Children.Add(buttons);
@@ -448,7 +471,11 @@ internal sealed class ReadingWindow : Window
         button.Click += (_, e) =>
         {
             e.Handled = true;
-            _overlayConsumedClick = true;
+
+            // 这里不能记「这一下点击要吞掉抬起」那笔账：ButtonBase 把 MouseLeftButtonDown
+            // 与 MouseLeftButtonUp 都标成 handled，而且按下时就 CaptureMouse，两个事件都
+            // 到不了 _root——账记了也没人核销，留下的那个 true 会把【下一次】点击的抬起吃掉。
+            // （背景区域那两处要记，因为那个 Grid 没有捕获：抬起时会落到 _root 上。）
             CloseHubMenu();
             action();
         };
@@ -482,14 +509,14 @@ internal sealed class ReadingWindow : Window
             Text = """
                    操作说明（点击任意处关闭）
 
-                   翻页　单击左半区上一页、右半区下一页，到章边界自动跨章；滚轮同样翻页。
-                   菜单　右键任意位置打开（目录 / 书架 / 设置 / 退出）；菜单开启时首次单击仅关闭菜单。
+                   翻页　左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。
+                   菜单　左右键同时按下打开（书架 / 目录 / 设置 / 退出）；菜单开启时首次单击仅关闭菜单。
                    目录　目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。
                    移动　任意位置按住并拖动即移动窗口。
                    缩放　拖动窗口边缘为系统原生缩放，支持贴边吸附。
 
                    自动隐藏　鼠标移出窗口即隐藏；在消失位置双击可重新唤出。
-                   总开关　　全局快捷键可完全停用唤起，键位在设置页修改。
+                   快捷键　总开关关闭时其余快捷键全部失效；翻页翻章只在阅读页显示着时生效。
                    其余配置　配色、字号、行距、字距、页边距与全部快捷键均在设置页。
                    """,
         };
@@ -506,7 +533,7 @@ internal sealed class ReadingWindow : Window
         (byte)Math.Round((background.B * (1 - amount)) + (foreground.B * amount)));
 
     /// <summary>
-    /// 右键菜单按钮的模板。圆角 + 描边，颜色用占位符注入：
+    /// 菜单按钮的模板。圆角 + 描边，颜色用占位符注入：
     /// 模板里的画刷会被 WPF 冻结、之后改不动，所以每次换配色都重建一份。
     /// </summary>
     private const string HubButtonSource = """
@@ -645,6 +672,14 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
+        // 和弦要在「按下」这一刻判定：等抬起，一次和弦和两次独立单击就分不出来了。
+        // 判据用事件里的真实按键状态，而不是自己记的「谁按下过」——菜单叠层会吞掉
+        // 按下事件，自己记的那份状态在那种时候会失真。
+        if (TryFireChord(e))
+        {
+            return;
+        }
+
         _dragFired = false;
 
         // 任意位置按下都能拖，不再限定顶部 20%，也不再等 400ms。
@@ -653,6 +688,60 @@ internal sealed class ReadingWindow : Window
             _dragArmed = true;
             _dragOrigin = e.GetPosition(_root);
         }
+    }
+
+    private void OnRootMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is Button)
+        {
+            return;
+        }
+
+        if (TryFireChord(e))
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>
+    /// 左右键同时按住 = 菜单，先左后右和先右后左都算。
+    /// </summary>
+    private bool TryFireChord(MouseButtonEventArgs e)
+    {
+        if (_chordActive ||
+            e.LeftButton != MouseButtonState.Pressed ||
+            e.RightButton != MouseButtonState.Pressed)
+        {
+            return false;
+        }
+
+        _chordActive = true;
+        _dragArmed = false;
+
+        // 和弦之前可能已经有一半点击落在菜单叠层上（它吃掉那次按下并记了一笔账）。
+        // 那笔账在这里核销：这一轮的动作是「开合菜单」，不是「关掉菜单再翻一页」。
+        _overlayConsumedClick = false;
+        ToggleHubMenu();
+        return true;
+    }
+
+    /// <summary>
+    /// 和弦那两个键抬起来时不该再履行各自的单击语义。返回 true 表示这次抬起已被吃掉。
+    /// </summary>
+    private bool SwallowChordRelease(MouseButtonEventArgs e)
+    {
+        if (!_chordActive)
+        {
+            return false;
+        }
+
+        if (e.LeftButton == MouseButtonState.Released && e.RightButton == MouseButtonState.Released)
+        {
+            // 两个都松开了，这一轮和弦结束；下一次左右同按才算新的一次。
+            _chordActive = false;
+        }
+
+        return true;
     }
 
     private void OnRootMouseMove(object sender, MouseEventArgs e)
@@ -694,6 +783,11 @@ internal sealed class ReadingWindow : Window
     {
         _dragArmed = false;
 
+        if (SwallowChordRelease(e))
+        {
+            return;
+        }
+
         if (_dragFired)
         {
             // 这一次是拖动，不是单击。
@@ -713,34 +807,32 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
-        // 菜单挪到右键之后，中间那一段就没有活儿了。左右各一半：没有死区，命中面积也更大。
-        var width = Math.Max(1, _root.ActualWidth);
-        var x = e.GetPosition(_root).X / width;
-
-        if (x < 0.5)
-        {
-            _ = _host.PreviousPageAsync();
-        }
-        else
-        {
-            _ = _host.NextPageAsync();
-        }
+        // 左键单击 = 下一页。不再按左右半区区分：判据越简单，越不会在窗口正中那条缝上
+        // 出错，命中面积也不再随窗口宽度变化。
+        _ = _host.NextPageAsync();
     }
 
     private void OnRootMouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
+        if (SwallowChordRelease(e))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (_overlayConsumedClick)
         {
             _overlayConsumedClick = false;
             return;
         }
 
-        if (_onboardingOpen || _chaptersOpen)
+        if (_hubOpen || _onboardingOpen || _chaptersOpen)
         {
             return;
         }
 
-        ToggleHubMenu();
+        // 右键单击 = 上一页。菜单改由左右键同按唤出（见 TryFireChord）。
+        _ = _host.PreviousPageAsync();
         e.Handled = true;
     }
 
