@@ -452,6 +452,17 @@ internal sealed class ReadingWindow : Window
         buttons.Children.Add(HubButton("退出程序", () => _host.RequestExit()));
         stack.Children.Add(buttons);
 
+        // 进度同步另起一行：上面那四个是「去哪儿」，这两个是「跟服务端对一下进度」。
+        // 结果都走 ShowMessage 那一行——阅读页只有那一个说话的地方。
+        var progressButtons = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 8, 0, 0),
+        };
+        progressButtons.Children.Add(HubButton("拉取进度", () => _ = _host.PullProgressAsync()));
+        progressButtons.Children.Add(HubButton("上传进度", () => _ = _host.PushProgressAsync()));
+        stack.Children.Add(progressButtons);
+
         _hubOverlay.Children.Add(stack);
         return _hubOverlay;
     }
@@ -510,7 +521,7 @@ internal sealed class ReadingWindow : Window
                    操作说明（点击任意处关闭）
 
                    翻页　左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。
-                   菜单　左右键同时按下打开（书架 / 目录 / 设置 / 退出）；菜单开启时首次单击仅关闭菜单。
+                   菜单　左右键同时按下打开（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。
                    目录　目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。
                    移动　任意位置按住并拖动即移动窗口。
                    缩放　拖动窗口边缘为系统原生缩放，支持贴边吸附。

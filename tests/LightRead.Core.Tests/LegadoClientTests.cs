@@ -22,7 +22,7 @@ internal sealed class RecordingDelayScheduler : IDelayScheduler
 public class LegadoClientTests
 {
     private const string BookshelfJson = """
-        {"data":[{"name":"夜的命名术","author":"会说话的肘子","bookUrl":"data:;base64,AAA,{\"type\":\"qingtian\"}","tocUrl":"data:;base64,BBB,{\"type\":\"qingtian\"}","coverUrl":"http://x/c.png","latestChapterTitle":"第1692章 终","durChapterIndex":738,"durChapterPos":2196,"durChapterTitle":"第739章 将残暴","totalChapterNum":1692}],"errorMsg":"","isSuccess":true}
+        {"data":[{"name":"夜的命名术","author":"会说话的肘子","bookUrl":"data:;base64,AAA,{\"type\":\"qingtian\"}","tocUrl":"data:;base64,BBB,{\"type\":\"qingtian\"}","coverUrl":"http://x/c.png","latestChapterTitle":"第1692章 终","durChapterTime":1789552990708,"durChapterIndex":738,"durChapterPos":2196,"durChapterTitle":"第739章 将残暴","totalChapterNum":1692}],"errorMsg":"","isSuccess":true}
         """;
 
     private const string ChapterListJson = """
@@ -260,6 +260,7 @@ public class LegadoClientTests
         Assert.Equal(738, book.DurChapterIndex);
         Assert.Equal(2196, book.DurChapterPos);
         Assert.Equal("第739章 将残暴", book.DurChapterTitle);
+        Assert.Equal(1789552990708L, book.DurChapterTime);
         Assert.Equal(1692, book.TotalChapterNum);
         Assert.Equal("第1692章 终", book.LatestChapterTitle);
         Assert.Equal("http://x/c.png", book.CoverUrl);

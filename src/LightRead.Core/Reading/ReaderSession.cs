@@ -74,6 +74,7 @@ public sealed class ReaderSession
         ChapterIndex = 0;
         ChapterRawOffset = 0;
         PageIndex = 0;
+        HasPosition = false;
         _sanitized = TextSanitizer.Sanitize(string.Empty);
         _breakCache = null;
         ClearCache();
@@ -107,6 +108,15 @@ public sealed class ReaderSession
     public int PageIndex { get; private set; }
 
     public ReadingAnchor Anchor => new(ChapterIndex, ChapterRawOffset);
+
+    /// <summary>
+    /// 会话里的锚点是不是一个「真的读到过的位置」。
+    ///
+    /// 打开时目录取到了、正文没取到，CurrentBook 与 Catalog 都已经有值，而锚点还停在 (0,0)
+    /// 这个默认值上——那不是用户的位置。把它落盘或回传等于把进度重置到第一章，
+    /// 所以那两件事之前都要先问这里。
+    /// </summary>
+    public bool HasPosition { get; private set; }
 
     /// <summary>
     /// 当前这一章的原始正文。回传进度要用它——服务端存的位置在它自己的下标空间里
@@ -175,6 +185,8 @@ public sealed class ReaderSession
 
         CurrentBook = book;
         Catalog = new ChapterCatalog(chapters.Value);
+        // 换了一本书，这个会话还没有任何「读到过的位置」——要等下面那次加载成功才算数。
+        HasPosition = false;
         ClearCache();
 
         return await LoadChapterAsync(
@@ -186,11 +198,16 @@ public sealed class ReaderSession
             cancellationToken);
     }
 
+    /// <param name="anchorPosMapper">
+    /// 章内位置来自服务端那个下标空间时，用它换成本项目正文里的原始下标（见 <see cref="LegadoPosition"/>）；
+    /// 为 null 表示本来就是原始下标。与 <see cref="OpenAsync"/> 里那个同名参数是一个意思。
+    /// </param>
     public Task<OpenOutcome> GoToChapterAsync(
         int chapterIndex,
         int chapterPos,
+        Func<string, int, int>? anchorPosMapper = null,
         CancellationToken cancellationToken = default) =>
-        LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, null, cancellationToken);
+        LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, anchorPosMapper, cancellationToken);
 
     /// <summary>换一套字体度量之后重排。换配色不该把正在读的书关掉。</summary>
     public void UpdateMeasurer(ITextMeasurer measurer)
@@ -339,12 +356,15 @@ public sealed class ReaderSession
             return OpenOutcome.Fail("还没有打开书");
         }
 
-        if (Catalog.At(chapterIndex) is null)
-        {
-            return OpenOutcome.Ok;
-        }
+        // 锚点可能来自别处——服务端存的 durChapterIndex、本机配置里那条旧位置——它指的章节
+        // 未必还在目录里（服务端目录变了、书被重新切过）。夹到最近的有效章节上，而不是什么都不做
+        // 地报「成功」：那样会话会停在一个没有正文的空状态，而那个状态接着会被当成「当前位置」
+        // 落盘并回传，把服务端上本来还读得到的进度也抹掉。
+        // 上界跟着 BookProgressAt 的写法走：目录理论上不会空（OpenAsync 挡在门外），
+        // 但空目录下 Math.Clamp(0, -1) 是抛异常，比什么都不做还糟。
+        var index = Math.Clamp(chapterIndex, 0, Math.Max(0, Catalog.Count - 1));
 
-        var raw = await FetchContentAsync(chapterIndex, cancellationToken);
+        var raw = await FetchContentAsync(index, cancellationToken);
         if (!raw.IsSuccess)
         {
             return OpenOutcome.Fail(raw.ErrorMessage);
@@ -352,12 +372,14 @@ public sealed class ReaderSession
 
         _box = box;
         _sanitizerOptions = sanitizerOptions;
-        ChapterIndex = chapterIndex;
+        ChapterIndex = index;
         // 锚点是从别处拿来的（比如服务端存的位置）就先换算成本章正文里的原始下标。
         // 正文刚到手，所以这一步只能在这里做。
         var rawOffset = anchorPosMapper is null ? chapterPos : anchorPosMapper(raw.Value, chapterPos);
         ChapterRawOffset = Math.Max(0, rawOffset);
         Repaginate(raw.Value);
+        // 正文到手、也分好页了，从这里开始锚点才是「用户的位置」。
+        HasPosition = true;
         return OpenOutcome.Ok;
     }
 

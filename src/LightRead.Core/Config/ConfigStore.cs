@@ -54,6 +54,9 @@ public sealed class ConfigStore
                     Positions = new Dictionary<string, Progress.ReadingAnchor>(
                         loaded.Behavior.Positions,
                         StringComparer.Ordinal),
+                    PositionTimes = new Dictionary<string, long>(
+                        loaded.Behavior.PositionTimes,
+                        StringComparer.Ordinal),
                 },
             };
         }

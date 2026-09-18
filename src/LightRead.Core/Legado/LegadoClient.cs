@@ -360,7 +360,8 @@ public sealed partial class LegadoClient : ILegadoClient
         DurChapterTitle: ReadString(element, "durChapterTitle"),
         DurChapterIndex: ReadInt(element, "durChapterIndex"),
         DurChapterPos: ReadInt(element, "durChapterPos"),
-        TotalChapterNum: ReadInt(element, "totalChapterNum"));
+        TotalChapterNum: ReadInt(element, "totalChapterNum"),
+        DurChapterTime: ReadLong(element, "durChapterTime"));
 
     private static Chapter ReadChapter(JsonElement element, int position) => new(
         Index: ReadInt(element, "index", position),
@@ -372,6 +373,14 @@ public sealed partial class LegadoClient : ILegadoClient
         element.TryGetProperty(name, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString() ?? string.Empty
             : string.Empty;
+
+    /// <summary>durChapterTime 是毫秒时间戳，int 装不下，所以单独一个读取口。</summary>
+    private static long ReadLong(JsonElement element, string name, long fallback = 0) =>
+        element.TryGetProperty(name, out var property) &&
+        property.ValueKind == JsonValueKind.Number &&
+        property.TryGetInt64(out var value)
+            ? value
+            : fallback;
 
     private static int ReadInt(JsonElement element, string name, int fallback = 0) =>
         element.TryGetProperty(name, out var property) &&

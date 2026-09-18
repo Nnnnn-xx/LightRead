@@ -1,0 +1,62 @@
+using LightRead.Core.Legado;
+using LightRead.Core.Sources;
+
+namespace LightRead.Core.Progress;
+
+/// <summary>
+/// 打开一本书该落在哪个锚点上。这是一条实打实的取舍规则，所以留在 Core 里能自动验——
+/// 塞在界面层就只能靠手点：启动一次、看它停在哪儿。
+///
+/// <b>web 书听「写得晚」的那一份</b>：服务端书架项里的 durChapterTime 与本机 PositionTimes 里
+/// 那条比大小，谁新听谁的。服务端那份的章内位置在它自己的下标空间里（见 <see cref="LegadoPosition"/>），
+/// 所以选中它时要交出换算函数；本机记的本来就是原始下标。
+///
+/// 两边都有「时间未知」这一档，规则就得说清楚：
+/// <list type="bullet">
+/// <item>本机没有时间（旧 config.json 里留下的位置、或从没落过盘）——算 0，输给服务端那份有时间的；</item>
+/// <item>服务端没有时间（0：老客户端没带这个字段、或字段缺失）——本机有时间就听本机；</item>
+/// <item>两边都未知、或时间相等——听服务端的。</item>
+/// </list>
+///
+/// 已知的代价，写在这儿免得下次当成 bug：durChapterTime 是「保存那一刻」，而且是保存那台设备的钟。
+/// 一台设备提交自己早先读到的地方，时间戳照样是现在，于是它会赢——位置可能因此后退
+/// （真机上就这样后退过 7 章）。这是选定的语义：谁最近动过，谁说了算。
+///
+/// 本地书没有服务端可问，进度只在本机配置里。
+/// </summary>
+public static class ReadingPositionRestore
+{
+    /// <summary>
+    /// 该落在哪，以及章内位置要不要换算。
+    /// </summary>
+    /// <param name="savedPositions">本机存的阅读位置，按书籍地址索引。</param>
+    /// <param name="savedTimes">
+    /// 本机每个位置是什么时候写的（Unix 毫秒），与 <paramref name="savedPositions"/> 同一个键；
+    /// 没有就是「时间未知」。
+    /// </param>
+    public static (ReadingAnchor Anchor, Func<string, int, int>? PosMapper) For(
+        ShelfEntry entry,
+        IReadOnlyDictionary<string, ReadingAnchor> savedPositions,
+        IReadOnlyDictionary<string, long> savedTimes)
+    {
+        var fromServer = new ReadingAnchor(entry.Book.DurChapterIndex, entry.Book.DurChapterPos);
+
+        if (entry.Kind == BookSourceKind.Web)
+        {
+            // 位置与时间都齐，才谈得上「本机这份更新」。
+            if (savedTimes.TryGetValue(entry.Book.BookUrl, out var localTime) &&
+                localTime > entry.Book.DurChapterTime &&
+                savedPositions.TryGetValue(entry.Book.BookUrl, out var local))
+            {
+                return (local, null);
+            }
+
+            return (fromServer, LegadoPosition.ToRaw);
+        }
+
+        // 本地书的书架项不带自己的进度（本地书源填的是 0/0），所以没有缓存就是从头开始。
+        return (
+            savedPositions.TryGetValue(entry.Book.BookUrl, out var saved) ? saved : ReadingAnchor.Start,
+            null);
+    }
+}
