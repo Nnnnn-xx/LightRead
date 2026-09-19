@@ -18,13 +18,34 @@ public sealed record OpenOutcome(bool IsSuccess, string ErrorMessage)
 /// </summary>
 public sealed class ReaderSession
 {
+    /// <summary>
+    /// 正文缓存留几章。它是「当前 + 往回 2 + 往前 2」：<see cref="PrefetchDepth"/> 把后面两章
+    /// 先取进来，顺序读下去时 LRU 自己就维持住这个布局——所以预取不占额外的容量。
+    /// </summary>
     private const int ContentCacheCapacity = 5;
+
+    /// <summary>
+    /// 往后预取几章。取两章是为了给「读完当前章」留出提前量：只取一章的话，
+    /// 读者翻快一点就又变成等在章末。
+    /// </summary>
+    private const int PrefetchDepth = 2;
 
     private IBookSource _source;
     private ITextMeasurer _measurer;
     private readonly Dictionary<int, string> _contentCache = new();
     private readonly LinkedList<int> _recentlyUsed = new();
     private readonly object _gate = new();
+
+    /// <summary>
+    /// 在途的正文请求，按「书 + 章」索引。一件事只发一次 HTTP：连点与预取都搭同一趟。
+    /// 键里带书址，所以换书之后旧的在途请求不可能把正文交给新书。
+    /// </summary>
+    private readonly Dictionary<(string BookUrl, int ChapterIndex), TaskCompletionSource<ChapterFetch>> _inFlight = [];
+
+    /// <summary>
+    /// 导航代次：每发起一次导航加一。位置只由代次最新那一次提交，慢的旧请求回来时不许再改位置。
+    /// </summary>
+    private int _navigation;
 
     private SanitizedText _sanitized = TextSanitizer.Sanitize(string.Empty);
     private PageBox _box = new(400, 260);
@@ -310,21 +331,6 @@ public sealed class ReaderSession
         return lines;
     }
 
-    /// <summary>把当前位置对应的正文喂进缓存，省掉一次重新请求。</summary>
-    public void RememberChapterContent(string rawContent)
-    {
-        if (CurrentBook is null)
-        {
-            return;
-        }
-
-        lock (_gate)
-        {
-            _contentCache[ChapterIndex] = rawContent;
-            Touch(ChapterIndex);
-        }
-    }
-
     private async Task<OpenOutcome> StepChapterAsync(int delta, CancellationToken cancellationToken)
     {
         if (Catalog is null || CurrentBook is null)
@@ -364,10 +370,20 @@ public sealed class ReaderSession
         // 但空目录下 Math.Clamp(0, -1) 是抛异常，比什么都不做还糟。
         var index = Math.Clamp(chapterIndex, 0, Math.Max(0, Catalog.Count - 1));
 
+        // 这次导航的代次。取正文可能很慢，这期间用户可能又翻了几次——位置归最新那一次。
+        var navigation = BeginNavigation();
+
         var raw = await FetchContentAsync(index, cancellationToken);
         if (!raw.IsSuccess)
         {
-            return OpenOutcome.Fail(raw.ErrorMessage);
+            // 已经被更新的一次导航取代：它的失败不该覆盖新位置，也不该报给用户。
+            return IsCurrentNavigation(navigation) ? OpenOutcome.Fail(raw.ErrorMessage) : OpenOutcome.Ok;
+        }
+
+        if (!IsCurrentNavigation(navigation))
+        {
+            // 正文已经进了缓存（下次翻到这里直接命中），但位置交给更新那一次导航去定。
+            return OpenOutcome.Ok;
         }
 
         _box = box;
@@ -380,6 +396,7 @@ public sealed class ReaderSession
         Repaginate(raw.Value);
         // 正文到手、也分好页了，从这里开始锚点才是「用户的位置」。
         HasPosition = true;
+        StartPrefetch(index);
         return OpenOutcome.Ok;
     }
 
@@ -435,45 +452,112 @@ public sealed class ReaderSession
         ChapterRawOffset = _sanitized.ToRaw(Pages[index].Start);
     }
 
-    private async Task<(bool IsSuccess, string Value, string ErrorMessage)> FetchContentAsync(
-        int chapterIndex,
-        CancellationToken cancellationToken)
+    /// <summary>一次取正文的结果。失败时 Value 为空，ErrorMessage 是给用户看的那句话。</summary>
+    private readonly record struct ChapterFetch(bool IsSuccess, string Value, string ErrorMessage);
+
+    private Task<ChapterFetch> FetchContentAsync(int chapterIndex, CancellationToken cancellationToken)
     {
+        (string BookUrl, int ChapterIndex) key;
+        TaskCompletionSource<ChapterFetch> completion;
+
         lock (_gate)
         {
             if (_contentCache.TryGetValue(chapterIndex, out var cached))
             {
                 Touch(chapterIndex);
-                return (true, cached, string.Empty);
+                return Task.FromResult(new ChapterFetch(true, cached, string.Empty));
             }
-        }
 
-        var result = await _source.GetBookContentAsync(CurrentBook!.BookUrl, chapterIndex, cancellationToken);
-        if (!result.IsSuccess)
-        {
-            return (false, string.Empty, result.ErrorMessage);
-        }
-
-        var content = result.Value ?? string.Empty;
-        lock (_gate)
-        {
-            _contentCache[chapterIndex] = content;
-            Touch(chapterIndex);
-            while (_recentlyUsed.Count > ContentCacheCapacity)
+            if (CurrentBook is not { } book)
             {
-                var oldest = _recentlyUsed.First!.Value;
-                _recentlyUsed.RemoveFirst();
-                _contentCache.Remove(oldest);
+                return Task.FromResult(new ChapterFetch(false, string.Empty, "还没有打开书"));
             }
+
+            key = (book.BookUrl, chapterIndex);
+
+            // 同一本书同一章已经有在途请求：搭同一趟，而不是再发一次。
+            if (_inFlight.TryGetValue(key, out var pending))
+            {
+                return pending.Task;
+            }
+
+            completion = new TaskCompletionSource<ChapterFetch>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _inFlight[key] = completion;
         }
 
-        return (true, content, string.Empty);
+        // 发起放在锁外：本地书取正文会真的解析一遍文件，不该按着这把锁读盘。
+        _ = FillAsync(key, completion, cancellationToken);
+        return completion.Task;
     }
 
+    /// <summary>
+    /// 真的去取一次正文，并把结果交给 <paramref name="completion"/>——成功、失败、异常都要交。
+    ///
+    /// 这一点不是讲究：这条链也可能是预取发起的，没人 await。留下一个永不完成的 Task，
+    /// 会让搭上来的那次翻页一直等下去；把异常抛出去，则变成一个没人接的异常。
+    /// </summary>
+    private async Task FillAsync(
+        (string BookUrl, int ChapterIndex) key,
+        TaskCompletionSource<ChapterFetch> completion,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await _source.GetBookContentAsync(key.BookUrl, key.ChapterIndex, cancellationToken);
+
+            if (!result.IsSuccess)
+            {
+                completion.SetResult(new ChapterFetch(false, string.Empty, result.ErrorMessage));
+                return;
+            }
+
+            var content = result.Value ?? string.Empty;
+            lock (_gate)
+            {
+                // 缓存只按章号索引，键里没有书：换书之后旧请求的结果不能再进缓存。
+                if (CurrentBook?.BookUrl == key.BookUrl)
+                {
+                    _contentCache[key.ChapterIndex] = content;
+                    Touch(key.ChapterIndex);
+                    TrimToCapacity();
+                }
+            }
+
+            completion.SetResult(new ChapterFetch(true, content, string.Empty));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            completion.SetException(new OperationCanceledException(cancellationToken));
+        }
+        catch (Exception ex)
+        {
+            completion.SetResult(new ChapterFetch(false, string.Empty, $"读取正文时出错：{ex.Message}"));
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _inFlight.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>把这一章标成最近用过。调用方要持 <see cref="_gate"/>。</summary>
     private void Touch(int chapterIndex)
     {
         _recentlyUsed.Remove(chapterIndex);
         _recentlyUsed.AddLast(chapterIndex);
+    }
+
+    /// <summary>缓存只留最近用到的几章，最久没碰的先走。调用方要持 <see cref="_gate"/>。</summary>
+    private void TrimToCapacity()
+    {
+        while (_recentlyUsed.Count > ContentCacheCapacity)
+        {
+            var oldest = _recentlyUsed.First!.Value;
+            _recentlyUsed.RemoveFirst();
+            _contentCache.Remove(oldest);
+        }
     }
 
     private void ClearCache()
@@ -483,5 +567,53 @@ public sealed class ReaderSession
             _contentCache.Clear();
             _recentlyUsed.Clear();
         }
+    }
+
+    /// <summary>开始一次导航，返回它的代次。位置只由代次最新那一次提交。</summary>
+    private int BeginNavigation()
+    {
+        lock (_gate)
+        {
+            return ++_navigation;
+        }
+    }
+
+    private bool IsCurrentNavigation(int navigation)
+    {
+        lock (_gate)
+        {
+            return navigation == _navigation;
+        }
+    }
+
+    /// <summary>
+    /// 往后预取 <see cref="PrefetchDepth"/> 章。只填缓存，一个字都不碰当前位置——
+    /// 所以它不需要「预取失败了怎么办」：失败就当没预取，该来的时候正文还会来。
+    /// </summary>
+    private async Task PrefetchAsync(int fromChapter)
+    {
+        for (var offset = 1; offset <= PrefetchDepth; offset++)
+        {
+            if (Catalog is not { } catalog || fromChapter + offset >= catalog.Count)
+            {
+                return;
+            }
+
+            try
+            {
+                await FetchContentAsync(fromChapter + offset, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // 一次不成就不再往下压：这台服务被大请求打挂过，预取更没资格压它。
+                return;
+            }
+        }
+    }
+
+    private void StartPrefetch(int fromChapter)
+    {
+        // 火后不管：预取绝不能挡在这条翻页路上。逐个来，不并发去打两台机器。
+        _ = PrefetchAsync(fromChapter);
     }
 }

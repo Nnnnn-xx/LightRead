@@ -1,6 +1,7 @@
-using System.Reflection;
 using LightRead.Core.Legado;
+using LightRead.Core.Progress;
 using LightRead.Core.Reading;
+using LightRead.Core.Sources;
 using LightRead.Core.Text;
 using Xunit;
 
@@ -68,37 +69,31 @@ public class RepaginationCostTests
     }
 
     [Fact]
-    public void 竖向重排复用断行而宽度变化会重算()
+    public async Task 竖向重排复用断行而宽度变化会重算()
     {
         var measurer = new CountingMeasurer();
         var text = string.Join("\n", Enumerable.Repeat("一二三四五", 20));
 
-        var session = new ReaderSession(null!, measurer);
-        SetCurrentBook(session);
-        session.RememberChapterContent(text);
+        var session = new ReaderSession(new SingleChapterSource(text), measurer);
+        var opened = await session.OpenAsync(
+            new Book("探针", "作者", "book://1", "toc://1", string.Empty, string.Empty, string.Empty, 0, 0, 1),
+            new ReadingAnchor(0, 0),
+            new PageBox(10, 3),
+            new SanitizerOptions());
 
-        session.Relayout(new PageBox(10, 3), new SanitizerOptions());
-        var afterFirst = measurer.MeasureCalls;
-        Assert.True(afterFirst > 0);
+        Assert.True(opened.IsSuccess);
+
+        var afterOpen = measurer.MeasureCalls;
+        Assert.True(afterOpen > 0);
 
         // 只改高度：断行只跟宽度有关，必须复用。
         session.Relayout(new PageBox(10, 4), new SanitizerOptions());
-        Assert.Equal(afterFirst, measurer.MeasureCalls);
+        Assert.Equal(afterOpen, measurer.MeasureCalls);
 
         // 改宽度：必须重算。
         session.Relayout(new PageBox(11, 4), new SanitizerOptions());
-        Assert.True(measurer.MeasureCalls > afterFirst);
+        Assert.True(measurer.MeasureCalls > afterOpen);
     }
-
-    /// <summary>
-    /// 只为把 CurrentBook 填上，好让 RememberChapterContent 收下正文。
-    /// 走反射是刻意的：构造函数第一个参数的类型正在被另一处重构（书源端口），
-    /// 这个测试不该跟着那条线一起改。
-    /// </summary>
-    private static void SetCurrentBook(ReaderSession session) =>
-        typeof(ReaderSession)
-            .GetProperty(nameof(ReaderSession.CurrentBook), BindingFlags.Instance | BindingFlags.Public)!
-            .SetValue(session, new Book("探针", "作者", "book://1", "toc://1", string.Empty, string.Empty, string.Empty, 0, 0, 1));
 }
 
 /// <summary>会记账的假度量器：用"量出去多少字符"来暴露复杂度退化。</summary>
@@ -124,4 +119,34 @@ internal sealed class CountingMeasurer : ITextMeasurer
         MeasuredChars += length;
         return length * _charWidth;
     }
+}
+
+/// <summary>
+/// 只答一章的工装书源。重排成本跟书源无关，所以这里不拉一台假 HTTP 服务：
+/// 会话要的那两问（目录、正文）直接给，其余方法一律炸——免得将来有人以为这个文件测过书源。
+/// </summary>
+internal sealed class SingleChapterSource : IBookSource
+{
+    private readonly string _text;
+
+    public SingleChapterSource(string text) => _text = text;
+
+    public Task<LegadoResult<IReadOnlyList<Book>>> GetBookshelfAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<LegadoResult<IReadOnlyList<Chapter>>> GetChapterListAsync(
+        string bookUrl,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(LegadoResult<IReadOnlyList<Chapter>>.Ok([new Chapter(0, "第一章", "chapter-1", _text.Length)]));
+
+    public Task<LegadoResult<string>> GetBookContentAsync(
+        string bookUrl,
+        int chapterIndex,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(LegadoResult<string>.Ok(_text));
+
+    public Task<LegadoResult<byte[]>> GetCoverAsync(string coverUrl, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public IProgressSink? ProgressSink => null;
 }
