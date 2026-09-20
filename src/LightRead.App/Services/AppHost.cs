@@ -720,19 +720,36 @@ internal sealed class AppHost : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// 唤起用的那次双击：吞掉第二次按下（以及配对的抬起），所以下层不会触发双击语义。
-    /// 第一次按下早已送达下层，这是全局钩子能做到的极限。
-    /// </summary>
     /// <summary>取色期间右键 = 放弃这次取色。吞掉这次点击，下层不会弹出右键菜单。</summary>
     private bool OnRightButtonDown(int x, int y) => TryCancelColorPick();
 
+    /// <summary>
+    /// 唤起用的那次双击：吞掉第二次按下（以及配对的抬起），所以下层不会触发双击语义。
+    /// 第一次按下早已送达下层，这是全局钩子能做到的极限。
+    ///
+    /// 吞掉是替下层那个程序做的决定——那个双击它永远收不到——所以只有真叫得出窗口时才吞，
+    /// 判据与唤起是同一个：见下面总开关那一段。
+    /// </summary>
     private bool OnLeftButtonDown(int x, int y)
     {
         if (TryCompleteColorPick())
         {
             // 取色的那一次点击不传给下层。
             return true;
+        }
+
+        // 总开关关着：唤起区这一档整个不存在，连双击的账都不记。
+        //
+        // 必须单独拦在这里，是因为 Summon 在总开关关着时是个空动作
+        // （AutoHideStateMachine.Summoned 直接返回），而这个处理器只要走到末尾就一定返回 true：
+        // 「窗口没出来」与「下层的一次双击被吃掉了」于是同时成立。表现就是阅读窗原来压着的那个
+        // 文件夹变成「点得中、打不开」——单击能选中，双击被吃掉。
+        //
+        // 记账一起跳过也是必须的：关着开关时攒下的两次点击若留在账上，重新打开开关之后
+        // 单独一次点击就会被当成双击，窗口自己跳出来。
+        if (!_visibility.MasterSwitchOn)
+        {
+            return false;
         }
 
         var now = Environment.TickCount64;
