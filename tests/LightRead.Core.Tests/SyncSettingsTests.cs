@@ -53,6 +53,27 @@ public sealed class SyncSettingsTests : IDisposable
     }
 
     [Fact]
+    public void 五个时机各读自己那一对配置()
+    {
+        // 十个配对（五个动作 + 五个节流开关）以前只靠肉眼核对：写串了不会编译失败，也不会
+        // 有测试变红，只会在某一个时机上悄悄用错方向或错开关。每项给一个不同的值，逐项断言。
+        var sync = new SyncSettings
+        {
+            OnSummon = SyncAction.Pull, ThrottleOnSummon = false,
+            OnHide = SyncAction.Compare, ThrottleOnHide = true,
+            OnPageTurn = SyncAction.None, ThrottleOnPageTurn = false,
+            OnInterval = SyncAction.Push, ThrottleOnInterval = true,
+            OnExit = SyncAction.Compare, ThrottleOnExit = false,
+        };
+
+        Assert.Equal((SyncAction.Pull, false), sync.For(SyncTrigger.Summoned));
+        Assert.Equal((SyncAction.Compare, true), sync.For(SyncTrigger.Hidden));
+        Assert.Equal((SyncAction.None, false), sync.For(SyncTrigger.PageTurn));
+        Assert.Equal((SyncAction.Push, true), sync.For(SyncTrigger.Interval));
+        Assert.Equal((SyncAction.Compare, false), sync.For(SyncTrigger.Exit));
+    }
+
+    [Fact]
     public void 退出的动作与其余时机一样由用户选定()
     {
         // 这一档把选择权交给用户：四种动作原样保留，不做归一化。

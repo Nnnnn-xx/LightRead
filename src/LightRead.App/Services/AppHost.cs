@@ -1581,47 +1581,6 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>
-    /// 自动同步的五个时机，与设置页「同步」一栏的五项一一对应。
-    /// </summary>
-    private enum SyncTrigger
-    {
-        /// <summary>阅读页被唤起（双击召唤、从管理窗返回后重新显示）。</summary>
-        Summoned,
-
-        /// <summary>阅读页隐藏。</summary>
-        Hidden,
-
-        /// <summary>翻页，含翻章与跳章。</summary>
-        PageTurn,
-
-        /// <summary>固定间隔到点。</summary>
-        Interval,
-
-        /// <summary>退出程序。换地址不在此列：那一刻的方向是固定的，见 <see cref="ApplyServerAddress"/>。</summary>
-        Exit,
-    }
-
-    /// <summary>这个时机执行的动作。时机与配置的对应关系仅此一处。</summary>
-    private SyncAction ActionFor(SyncTrigger trigger) => trigger switch
-    {
-        SyncTrigger.Summoned => _config.Behavior.Sync.OnSummon,
-        SyncTrigger.Hidden => _config.Behavior.Sync.OnHide,
-        SyncTrigger.PageTurn => _config.Behavior.Sync.OnPageTurn,
-        SyncTrigger.Interval => _config.Behavior.Sync.OnInterval,
-        _ => _config.Behavior.Sync.OnExit,
-    };
-
-    /// <summary>这个时机是否受节流窗约束。</summary>
-    private bool ThrottleApplies(SyncTrigger trigger) => trigger switch
-    {
-        SyncTrigger.Summoned => _config.Behavior.Sync.ThrottleOnSummon,
-        SyncTrigger.Hidden => _config.Behavior.Sync.ThrottleOnHide,
-        SyncTrigger.PageTurn => _config.Behavior.Sync.ThrottleOnPageTurn,
-        SyncTrigger.Interval => _config.Behavior.Sync.ThrottleOnInterval,
-        _ => _config.Behavior.Sync.ThrottleOnExit,
-    };
-
-    /// <summary>
     /// 到达一个同步时机：按配置决定是否同步、向哪个方向同步。
     ///
     /// 不阻塞调用方（鼠标事件、窗口显隐与定时器均在界面线程上），网络往返交由
@@ -1635,7 +1594,7 @@ internal sealed class AppHost : IDisposable
     /// </summary>
     private Task? StartSync(SyncTrigger trigger)
     {
-        var action = ActionFor(trigger);
+        var (action, throttledByConfig) = _config.Behavior.Sync.For(trigger);
         if (action == SyncAction.None)
         {
             return null;
@@ -1649,7 +1608,7 @@ internal sealed class AppHost : IDisposable
 
         var now = DateTime.UtcNow;
         var window = TimeSpan.FromSeconds(SyncSettings.ClampThrottle(_config.Behavior.Sync.ThrottleSeconds));
-        var throttled = ThrottleApplies(trigger) && now - _lastProgressWrite < window;
+        var throttled = throttledByConfig && now - _lastProgressWrite < window;
 
         if (SourceFor(book.BookUrl).ProgressSink is null)
         {
@@ -1829,7 +1788,7 @@ internal sealed class AppHost : IDisposable
 
         // 只在退出那一档的方向可能上传时才补这一次：配置成强制拉取时，本机位置不该在临走前
         // 盖掉服务端那份（ExitAfterSyncAsync 已经按配置拉过一次了）。
-        if (ActionFor(SyncTrigger.Exit) is SyncAction.None or SyncAction.Pull)
+        if (_config.Behavior.Sync.For(SyncTrigger.Exit).Action is SyncAction.None or SyncAction.Pull)
         {
             return;
         }

@@ -127,6 +127,30 @@ public enum SyncAction
 }
 
 /// <summary>
+/// 一个自动同步的触发时机，与设置页「同步」一栏的五项一一对应。
+///
+/// 它放在 Core 而不是界面层：哪个时机读哪两项配置，是这份配置自身的知识，
+/// 写在 <see cref="SyncSettings.For"/> 一处，并可由单元测试逐项断言。
+/// </summary>
+public enum SyncTrigger
+{
+    /// <summary>阅读页被唤起（双击召唤、从管理窗返回后重新显示）。</summary>
+    Summoned,
+
+    /// <summary>阅读页隐藏。</summary>
+    Hidden,
+
+    /// <summary>翻页，含翻章与跳章。</summary>
+    PageTurn,
+
+    /// <summary>固定间隔到点。</summary>
+    Interval,
+
+    /// <summary>退出程序。换服务端地址不在此列：那一刻的方向是固定的。</summary>
+    Exit,
+}
+
+/// <summary>
 /// 自动同步配置：五个时机分别执行什么动作、是否受节流窗约束，以及固定间隔与节流窗的长度。
 /// 全局唯一，不随外观方案变化。
 /// </summary>
@@ -175,6 +199,23 @@ public sealed record SyncSettings
 
     public static int ClampThrottle(int seconds) => Math.Clamp(seconds, 0, MaxSeconds);
 
+    /// <summary>
+    /// 这个时机执行什么动作、是否受节流窗约束。
+    ///
+    /// 五个时机与十项配置的对应关系仅此一处：两栏配置成对读出，分开写成两张 switch
+    /// 就多一次写串的机会，而这里能由测试逐项断言（见 SyncSettingsTests）。
+    /// 五个成员逐一写出（不靠 `_` 兜底），因此新增一个时机时这里必然出现在改动里；
+    /// `_` 只接枚举被强转出来的界外值，接到「退出」那一档。
+    /// </summary>
+    public (SyncAction Action, bool Throttled) For(SyncTrigger trigger) => trigger switch
+    {
+        SyncTrigger.Summoned => (OnSummon, ThrottleOnSummon),
+        SyncTrigger.Hidden => (OnHide, ThrottleOnHide),
+        SyncTrigger.PageTurn => (OnPageTurn, ThrottleOnPageTurn),
+        SyncTrigger.Interval => (OnInterval, ThrottleOnInterval),
+        SyncTrigger.Exit => (OnExit, ThrottleOnExit),
+        _ => (OnExit, ThrottleOnExit),
+    };
 }
 
 /// <summary>全局唯一一份的行为配置。</summary>
