@@ -72,8 +72,12 @@ internal sealed class AppHost : IDisposable
     /// <summary>上次与服务端通信的时刻，用于节流窗判定（见 <see cref="SyncSettings.ThrottleSeconds"/>）。</summary>
     private DateTime _lastProgressWrite = DateTime.MinValue;
 
-    /// <summary>上次成功发送的是哪本书的哪个位置。固定间隔据此判断是否有变动、是否需重发。</summary>
-    private (string BookUrl, ReadingAnchor Anchor)? _lastSent;
+    /// <summary>
+    /// 服务端那一份是哪本书的哪个位置。两个来路：本机成功发送过去的，或刚从服务端采纳过来的
+    /// （采纳那一路见 <see cref="PersistAnchor"/> 的 originTime 参数）。两条路都意味着服务端
+    /// 已经持有这个位置，所以固定间隔据此判断是否有变动，退出时的兜底回传也据此免掉一次同值重写。
+    /// </summary>
+    private (string BookUrl, ReadingAnchor Anchor)? _serverPosition;
 
     /// <summary>
     /// 这一次退出从什么时候开始算（<see cref="ExitAfterSyncAsync"/> 落笔，Environment.TickCount64）。
@@ -1508,7 +1512,8 @@ internal sealed class AppHost : IDisposable
 
     /// <param name="originTime">
     /// 锚点是从服务端采纳来的话，服务端记的达到时间；本机自己走到的位置传 0
-    /// （见 <see cref="ReadingPositionStamp"/>）。
+    /// （见 <see cref="ReadingPositionStamp"/>）。非 0 同时意味着这份锚点服务端已经有了，
+    /// 记进 <see cref="_serverPosition"/>，退出时的兜底回传因此不必原样写回去。
     /// </param>
     public void PersistAnchor(long originTime = ReadingPositionStamp.NoOrigin)
     {
@@ -1553,6 +1558,14 @@ internal sealed class AppHost : IDisposable
         // 于是「一边读书一边改设置」的改动，翻下一页就被这一行盖掉。
         _progress = _progress with { Positions = positions, PositionTimes = times, LastBookUrl = book.BookUrl };
         PersistProgress();
+
+        // 带来源时间的锚点就是服务端记的那一份位置，它已经持有，不必再发一次。时间上可能仍有出入
+        // （位置没变时沿用本机原来的时间），但写回去只会把服务端更晚的时间改成更旧的，跳过没有损失。
+        // originTime 为 0 时判不出是谁的（本机胜出、或服务端没记时间），按本机那份对待，宁可多发一次。
+        if (originTime > ReadingPositionStamp.NoOrigin)
+        {
+            _serverPosition = (book.BookUrl, _session.Anchor);
+        }
     }
 
     /// <summary>只更新「上次读的是哪本」。值未变化时不写入：固定间隔会周期性地到达此处。</summary>
@@ -1703,7 +1716,9 @@ internal sealed class AppHost : IDisposable
                 // 固定间隔会周期性触发，因此额外判断位置是否与上次发送的一致。
                 if (trigger == SyncTrigger.Interval)
                 {
-                    if (_lastSent is { } sent && sent.BookUrl == book.BookUrl && sent.Anchor == _session.Anchor)
+                    if (_serverPosition is { } known &&
+                        known.BookUrl == book.BookUrl &&
+                        known.Anchor == _session.Anchor)
                     {
                         return;
                     }
@@ -1820,9 +1835,9 @@ internal sealed class AppHost : IDisposable
         }
 
         if (_session.CurrentBook is { } book &&
-            _lastSent is { } sent &&
-            sent.BookUrl == book.BookUrl &&
-            sent.Anchor == _session.Anchor)
+            _serverPosition is { } known &&
+            known.BookUrl == book.BookUrl &&
+            known.Anchor == _session.Anchor)
         {
             return;
         }
@@ -2083,7 +2098,7 @@ internal sealed class AppHost : IDisposable
 
             if (outcome.IsSuccess)
             {
-                _lastSent = (book.BookUrl, anchor);
+                _serverPosition = (book.BookUrl, anchor);
 
                 // 回传是真实请求，它答了话就算数：徽章据此变绿，用户不必为这个去点一次「重连」。
                 if (updatesBadge)
