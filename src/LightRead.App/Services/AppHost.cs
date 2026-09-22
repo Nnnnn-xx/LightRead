@@ -21,23 +21,12 @@ namespace LightRead.App.Services;
 /// </summary>
 internal sealed class AppHost : IDisposable
 {
-    /// <summary>
-    /// 翻页那条路上两次回传之间至少隔多久。它只限翻页——隐藏、退出、换地址、菜单里那颗「上传进度」
-    /// 都不经过它。
-    /// </summary>
-    private static readonly TimeSpan ProgressThrottle = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// 心跳周期：每这么久看一次位置有没有变动，变过就补发一次。与节流窗同长（都 15 秒）是故意的——
-    /// 两个数一起决定「服务端那份最多晚多久」：翻页等节流、被吞掉的那一次回传等心跳。
+    /// 退出前最多等进度同步多久。等的是界面线程，但写回那条链不回到界面线程，
+    /// 这十秒对用户来说只是「进程还在」——上限留宽一点，让慢一些的服务端也能把这一次做完。
     /// </summary>
-    private static readonly TimeSpan ProgressHeartbeat = TimeSpan.FromSeconds(15);
-
-    /// <summary>
-    /// 退出（或换服务地址）前最多等进度回传多久。等的是界面线程，但写回那条链不回到界面线程，
-    /// 所以不会自己卡自己；1 秒是上限，通了通常就是个位数毫秒。
-    /// </summary>
-    private static readonly TimeSpan ProgressFlushWait = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ProgressFlushWait = TimeSpan.FromSeconds(10);
 
     private readonly ConfigStore _store;
 
@@ -80,22 +69,33 @@ internal sealed class AppHost : IDisposable
     private bool _swallowNextUp;
     private long _lastClickTicks;
     private Point32 _lastClickPoint;
+    /// <summary>上次与服务端通信的时刻，用于节流窗判定（见 <see cref="SyncSettings.ThrottleSeconds"/>）。</summary>
     private DateTime _lastProgressWrite = DateTime.MinValue;
 
-    /// <summary>上次成功回传出去的是哪本书的哪个位置。心跳靠它判「有没有变动」，也靠它不重发同一个位置。</summary>
+    /// <summary>上次成功发送的是哪本书的哪个位置。固定间隔据此判断是否有变动、是否需重发。</summary>
     private (string BookUrl, ReadingAnchor Anchor)? _lastSent;
 
-    /// <summary>正在进行的那次回传。心跳不叠着发——服务端卡着的时候（最坏 60 秒超时）会攒出一串同位置的请求。</summary>
-    private bool _progressWriteInFlight;
+    /// <summary>
+    /// 这一次退出从什么时候开始算（<see cref="ExitAfterSyncAsync"/> 落笔，Environment.TickCount64）。
+    /// 「退出前等同步」与 OnExit 里那道保险共用这一份预算：两次等待各自跑满上限的话，窗口
+    /// 早已消失，进程却还要多留一倍时间，而这段时间里再启动一次会被单实例判成「叫一声、自己退场」。
+    /// 0 表示没走过那条路（提权重启、系统注销），那就用整份预算。
+    /// </summary>
+    private long _exitStartedTicks;
+
+    /// <summary>是否有一次自动同步尚未返回。全部自动触发共用，避免请求叠加。</summary>
+    private bool _syncInFlight;
 
     /// <summary>
-    /// 进度心跳：每 <see cref="ProgressHeartbeat"/> 看一次位置有没有变动，变过就落盘并补发一次。
-    ///
-    /// 它<b>不走节流</b>那道闸（直接发，不问距上次回传多久）；与节流窗同一个长度是故意的——
-    /// 服务端那份最多晚这么久。放在字段上而不是 Start() 里：回传的时机是这一层的职责。
+    /// 最近一次派发出去的自动同步。退出时它可能还在飞（单飞会挡下退出那一档的新请求），
+    /// 那一刻等的就是它——否则「先完成同步再关」在那条路上落空。
     /// </summary>
-    private readonly System.Windows.Threading.DispatcherTimer _progressTimer =
-        new() { Interval = ProgressHeartbeat };
+    private Task? _syncInFlightTask;
+
+    /// <summary>
+    /// 固定间隔定时器：周期取自 <see cref="SyncSettings.IntervalSeconds"/>，到点执行该时机配置的动作。
+    /// </summary>
+    private readonly System.Windows.Threading.DispatcherTimer _progressTimer = new();
 
     private Func<Task>? _lastFailedAction;
 
@@ -121,12 +121,10 @@ internal sealed class AppHost : IDisposable
         _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
-        // 回传的时机：翻页（受 15 秒节流）、心跳（每 15 秒一次，只在位置跟上次回传不同时才补）、
-        // 窗口隐藏（强制）、退出或换地址（强制，退出还等它落地）。
-        //
-        // 以前那个跟节流窗同长的定时器是无条件发的：它跟节流一样「到点就发」，等于把翻页那次回传全吃掉。
-        // 现在这个带「跟上次回传比过没有」的判据，只补那一次，跟翻页那条路不重叠。
-        _progressTimer.Tick += (_, _) => TickProgress();
+        // 五个同步时机（唤起、隐藏、翻页、固定间隔、退出）的动作由 SyncSettings 配置，
+        // 统一经 RequestSync 过滤（单飞与节流）。
+        _progressTimer.Tick += (_, _) => RequestSync(SyncTrigger.Interval);
+        ApplySyncCadence();
         _progressTimer.Start();
     }
 
@@ -370,6 +368,17 @@ internal sealed class AppHost : IDisposable
     {
         _config = _config.WithBehavior(behavior);
         Persist();
+        ApplySyncCadence();
+    }
+
+    /// <summary>固定间隔是配置项，修改后立即生效；越界值在此夹回（配置文件可手工编辑）。</summary>
+    private void ApplySyncCadence()
+    {
+        var interval = TimeSpan.FromSeconds(SyncSettings.ClampInterval(_config.Behavior.Sync.IntervalSeconds));
+        if (_progressTimer.Interval != interval)
+        {
+            _progressTimer.Interval = interval;
+        }
     }
 
     public void UpdateProfile(AppearanceProfile profile)
@@ -392,7 +401,7 @@ internal sealed class AppHost : IDisposable
         }
 
         _hotkeys?.Resume();
-        _hotkeys?.SetNavigationEnabled(_visibility.Visibility != ReadingVisibility.Hidden);
+        _hotkeys?.SetReadingVisible(_visibility.Visibility != ReadingVisibility.Hidden);
     }
 
     public void SetManageTheme(ManageThemeMode mode)
@@ -527,14 +536,12 @@ internal sealed class AppHost : IDisposable
         _config = _config.WithBehavior(_config.Behavior with { ServerAddress = normalized });
         Persist();
 
-        // 换地址就等于把这台服务扔掉：先把手上的位置发给它（这次回传走的是旧连接）。
-        // 但这里不能等——旧地址多半正是刚发现不对的那个，在装着全局鼠标钩子的界面线程上等它，
-        // 等的是全机器的鼠标。所以让它打完再释放旧连接：不等，也不提前把请求掐掉。
-        //
-        // 这次回传也不动徽章：它答的是旧地址，而用户刚把旧地址换掉——拿它的失败去画红点，
-        // 等于把「我主动换了地址」画成「服务器挂了」（同一类误判见 LegadoClient.IsConnectivityFailure）。
+        // 这一刻的位置要先攥在手里：换完之后本机对的是新服务端，而旧地址该收到的是
+        // 「离开时读到的位置」。先落一次盘，让位置与它的时间戳成对，再抄一份出来。
+        PersistAnchor();
+        var farewell = CaptureFarewell();
+
         var previous = _http;
-        _ = FlushProgressAsync(updatesBadge: false).ContinueWith(_ => previous.Dispose(), TaskScheduler.Default);
         _http = BuildHttpClient(normalized);
         _client = new LegadoClient(_http);
         _webSource = new LegadoBookSource(_client);
@@ -546,12 +553,29 @@ internal sealed class AppHost : IDisposable
             _session.UseSource(_webSource);
         }
 
-        // 换了地址就等于换了一个书库：书架要重读，上次那本也要重新接上。
+        // 两个方向同时走，互不相干：旧地址收下刚才那一份位置，新地址把它的位置交给本机。
+        // 各自用一个客户端——旧的那个等这一笔用完再释放（见 WriteToPreviousServerAsync）。
+        _ = WriteToPreviousServerAsync(
+            farewell,
+            new LegadoBookSource(new LegadoClient(previous, FarewellOptions)),
+            previous);
+
+        // 探活与进度无关——状态说的是「服务端好不好」。
+        _ = ProbeAsync();
+
+        // 换了地址就等于换了一个书库：书架要重读。
         _ = _manage?.RefreshBookshelfAsync();
 
-        if (_progress.LastBookUrl is not null)
+        // 会话里那本是旧服务端的书，页面上不该再留着它：一律退回书架，等用户在书架上挑一本——
+        // 与「从没读过书」的启动路径一致。本地书不在此列：它不经过 HTTP，换个地址与它无关。
+        if (_session.CurrentBook is { } open && !IsLocalBook(open))
         {
-            _ = ResumeLastBookAsync();
+            _visibility.ForceHide();
+            SyncVisibility();
+            OpenManage(ManagePage.Bookshelf);
+
+            // 书等「拉新地址的位置」回来之后再放掉：那一笔读的正是这本书在新服务端的记录。
+            _ = PullFromNewServerThenCloseAsync(open);
         }
 
         return true;
@@ -568,6 +592,131 @@ internal sealed class AppHost : IDisposable
         return client;
     }
 
+    /// <summary>换地址时先攥在手里的那一份位置。换完之后本机就走新服务端了，旧地址只能靠它。</summary>
+    private readonly record struct PendingFarewell(
+        Book Book,
+        ReadingAnchor Anchor,
+        string ChapterTitle,
+        string RawChapterText,
+        long Stamp);
+
+    /// <summary>
+    /// 给旧地址那一笔用的预算。旧地址正在被离开：答不上来就算了——不重试，超时也压短，
+    /// 因为旧客户端的释放挂在这一笔的末尾（等得越久，它活得越久）。
+    /// </summary>
+    private static readonly LegadoClientOptions FarewellOptions = new()
+    {
+        Timeout = TimeSpan.FromSeconds(10),
+        RetryDelays = [],
+    };
+
+    /// <summary>
+    /// 抄一份「离开时读到哪儿」。抄不出来就是 null：没开书、还没读到正文、本地书（进度只在本机）、
+    /// 或者本章正文还没读进来——那等于拿不到原始下标，换算不到服务端的下标空间去。
+    /// </summary>
+    private PendingFarewell? CaptureFarewell()
+    {
+        if (_session.CurrentBook is not { } book || !_session.HasPosition)
+        {
+            return null;
+        }
+
+        if (SourceFor(book.BookUrl).ProgressSink is null || _session.RawChapterText is not { } raw)
+        {
+            return null;
+        }
+
+        var stamp = _progress.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
+            ? recorded
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        return new PendingFarewell(book, _session.Anchor, _session.ChapterTitle, raw, stamp);
+    }
+
+    /// <summary>
+    /// 换完地址之后的收尾：先把这本书在新服务端的位置收进本机记录，再把它关掉。
+    /// 阅读窗在这之前已经收起、管理窗已经翻到书架页，所以用户看到的是书架，不是旧服务端的书。
+    ///
+    /// 拉取是强制单向（不比时间），与手动「拉取进度」同一条路；新服务端书架上没有这本书时，
+    /// 它自己会安静地什么都不做。用户在等待期间开了别的书，就只拉不限——放掉这一步跳过，
+    /// 别把他正在读的那本关掉。
+    /// </summary>
+    private async Task PullFromNewServerThenCloseAsync(Book open)
+    {
+        try
+        {
+            await PullCoreAsync(announce: false, expectedBookUrl: open.BookUrl);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            if (_session.CurrentBook?.BookUrl == open.BookUrl)
+            {
+                // 会话放掉、页面清空：唤起区再把阅读窗叫回来时，它手里不该还拿着旧服务端的书。
+                _session.Close();
+                _reading?.RenderPage();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 离开旧地址前把位置补给它。方向是固定的，不是可选项（与退出那一档无关）：
+    /// 先取旧服务端这本书的记录比一次时间，本机不旧才写过去。服务端那份更新时不动它——
+    /// 本机的位置马上就要由新地址那一笔决定，采纳它没有意义，覆盖它却会丢东西。
+    ///
+    /// 用旧客户端，整条都在后台跑：它与「从新地址拉取」并发，界面不等人。
+    /// 结论不写徽章——徽章说的是当前（新）地址，旧地址答不答话与它无关。
+    /// </summary>
+    private async Task WriteToPreviousServerAsync(PendingFarewell? farewell, LegadoBookSource previousSource, HttpClient previous)
+    {
+        try
+        {
+            if (farewell is not { } pending)
+            {
+                return;
+            }
+
+            var shelf = await previousSource.GetBookshelfAsync().ConfigureAwait(false);
+            if (!shelf.IsSuccess || shelf.Value is null)
+            {
+                return;
+            }
+
+            // 旧服务端书架上没有这本书（不是从它那儿读的）：不替它新建一条记录。
+            if (shelf.Value.FirstOrDefault(book => book.BookUrl == pending.Book.BookUrl) is not { } remote)
+            {
+                return;
+            }
+
+            if (remote.DurChapterTime >= pending.Stamp)
+            {
+                return;
+            }
+
+            // 结果不看：这一笔是尽力而为，旧地址答不答话都不影响本机。
+            await previousSource
+                .SaveProgressAsync(BuildProgress(
+                    pending.Book,
+                    pending.Anchor,
+                    pending.ChapterTitle,
+                    pending.RawChapterText,
+                    pending.Stamp))
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            // 旧连接留到这一笔用完为止：这个客户端只服务这一条链，释放时机因此是确定的。
+            previous.Dispose();
+        }
+    }
+
     // ---- 全局输入 ----
 
     private void OnHotkeyPressed(HotkeyAction action)
@@ -580,6 +729,9 @@ internal sealed class AppHost : IDisposable
                 break;
             case HotkeyAction.ManageWindow:
                 SummonManageWindow();
+                break;
+            case HotkeyAction.Menu:
+                _reading?.ToggleHubMenu();
                 break;
             case HotkeyAction.PreviousPage:
                 _ = PreviousPageAsync();
@@ -903,14 +1055,18 @@ internal sealed class AppHost : IDisposable
                 if (!_reading.IsVisible)
                 {
                     _reading.Show();
+
+                    // 唤起即视为重新开始阅读：按配置同步一次（见 SyncSettings.OnSummon），
+                    // 该次请求的结论同时用于刷新徽章与页脚的服务端状态。
+                    RequestSync(SyncTrigger.Summoned);
                 }
             }
             else if (_reading.IsVisible)
             {
                 CaptureSummonRect();
                 PersistAnchor();
-                RequestProgressWrite(force: true);
                 _reading.Hide();
+                RequestSync(SyncTrigger.Hidden);
             }
         }
         catch (InvalidOperationException)
@@ -924,7 +1080,7 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        _hotkeys.SetNavigationEnabled(shouldBeVisible);
+        _hotkeys.SetReadingVisible(shouldBeVisible);
     }
 
     private void CaptureSummonRect()
@@ -1158,12 +1314,12 @@ internal sealed class AppHost : IDisposable
     {
         // 落在哪、要不要换算，见 ReadingPositionRestore——web 书听「写得晚」的那一份（本机或服务端），
         // 本地书只在本机。这条规则写反过两次，两次都丢了进度，所以它留在 Core 里能自动验。
-        var (anchor, posMapper) = ReadingPositionRestore.For(
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(
             entry,
             _progress.Positions,
             _progress.PositionTimes);
 
-        await OpenBookAsync(entry, anchor, posMapper);
+        await OpenBookAsync(entry, anchor, posMapper, originTime);
     }
 
     /// <summary>打开这本书并落在指定的锚点上——换目录规则之后用它落到迁移后的位置。</summary>
@@ -1173,10 +1329,15 @@ internal sealed class AppHost : IDisposable
     /// <param name="anchorPosMapper">
     /// 锚点是从服务端那个下标空间拿来的时候，用它换成本项目正文里的原始下标（见 <see cref="LegadoPosition"/>）。
     /// </param>
+    /// <param name="originTime">
+    /// 锚点是从服务端采纳来的话，服务端记的达到时间；本机自己走到的位置传 0
+    /// （见 <see cref="ReadingPositionStamp"/>）。
+    /// </param>
     private async Task OpenBookAsync(
         ShelfEntry entry,
         ReadingAnchor anchor,
-        Func<string, int, int>? anchorPosMapper)
+        Func<string, int, int>? anchorPosMapper,
+        long originTime = ReadingPositionStamp.NoOrigin)
     {
         var book = entry.Book;
 
@@ -1205,7 +1366,7 @@ internal sealed class AppHost : IDisposable
         }
 
         ShowReadingMessage(null);
-        PersistAnchor();
+        PersistAnchor(originTime);
 
         CloseManage();
         _visibility.Summoned();
@@ -1340,12 +1501,16 @@ internal sealed class AppHost : IDisposable
         ShowReadingMessage(null);
         _reading?.RenderPage();
         PersistAnchor();
-        RequestProgressWrite(force: false);
+        RequestSync(SyncTrigger.PageTurn);
     }
 
     // ---- 进度 ----
 
-    public void PersistAnchor()
+    /// <param name="originTime">
+    /// 锚点是从服务端采纳来的话，服务端记的达到时间；本机自己走到的位置传 0
+    /// （见 <see cref="ReadingPositionStamp"/>）。
+    /// </param>
+    public void PersistAnchor(long originTime = ReadingPositionStamp.NoOrigin)
     {
         var book = _session.CurrentBook;
         if (book is null)
@@ -1366,10 +1531,22 @@ internal sealed class AppHost : IDisposable
         {
             [book.BookUrl] = _session.Anchor,
         };
-        // 时间与位置一起写：它是「这份位置是什么时候记下的」，打开时靠它判谁更新（见 ReadingPositionRestore）。
+        // 时间与位置一起写：它表示「这个位置是什么时候读到的」，打开与比较时间时都靠它判先后。
+        // 位置没变就不刷新、采纳来的位置带它自己的时间，规则见 ReadingPositionStamp。
+        var previousAnchor = _progress.Positions.TryGetValue(book.BookUrl, out var stored)
+            ? stored
+            : (ReadingAnchor?)null;
+        var previousTime = _progress.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
+            ? recorded
+            : (long?)null;
         var times = new Dictionary<string, long>(_progress.PositionTimes, StringComparer.Ordinal)
         {
-            [book.BookUrl] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            [book.BookUrl] = ReadingPositionStamp.Resolve(
+                _session.Anchor,
+                previousAnchor,
+                previousTime,
+                originTime,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
         };
 
         // 只落阅读记录这一份文件。以前这里顺手把整份配置也重写了一遍——用户的设置就在那个文件里，
@@ -1378,7 +1555,7 @@ internal sealed class AppHost : IDisposable
         PersistProgress();
     }
 
-    /// <summary>只更新「上次读的是哪本」。值没变就不写——心跳那条路会反复走到这里。</summary>
+    /// <summary>只更新「上次读的是哪本」。值未变化时不写入：固定间隔会周期性地到达此处。</summary>
     private void PersistLastBook(string bookUrl)
     {
         if (_progress.LastBookUrl == bookUrl)
@@ -1390,33 +1567,347 @@ internal sealed class AppHost : IDisposable
         PersistProgress();
     }
 
-    /// <summary>翻页与隐藏都从这儿过一道；非强制时受节流限制，强制时立刻发。</summary>
-    public void RequestProgressWrite(bool force)
+    /// <summary>
+    /// 自动同步的五个时机，与设置页「同步」一栏的五项一一对应。
+    /// </summary>
+    private enum SyncTrigger
     {
-        // 会话里还没有「读到过的位置」时锚点是 (0,0) 这个默认值，把它回传给服务端
-        // 等于把进度重置到第一章——判据与 PersistAnchor 是同一个（见 ReaderSession.HasPosition）。
-        if (_session.CurrentBook is null || !_session.HasPosition)
+        /// <summary>阅读页被唤起（双击召唤、从管理窗返回后重新显示）。</summary>
+        Summoned,
+
+        /// <summary>阅读页隐藏。</summary>
+        Hidden,
+
+        /// <summary>翻页，含翻章与跳章。</summary>
+        PageTurn,
+
+        /// <summary>固定间隔到点。</summary>
+        Interval,
+
+        /// <summary>退出程序。换地址不在此列：那一刻的方向是固定的，见 <see cref="ApplyServerAddress"/>。</summary>
+        Exit,
+    }
+
+    /// <summary>这个时机执行的动作。时机与配置的对应关系仅此一处。</summary>
+    private SyncAction ActionFor(SyncTrigger trigger) => trigger switch
+    {
+        SyncTrigger.Summoned => _config.Behavior.Sync.OnSummon,
+        SyncTrigger.Hidden => _config.Behavior.Sync.OnHide,
+        SyncTrigger.PageTurn => _config.Behavior.Sync.OnPageTurn,
+        SyncTrigger.Interval => _config.Behavior.Sync.OnInterval,
+        _ => _config.Behavior.Sync.OnExit,
+    };
+
+    /// <summary>这个时机是否受节流窗约束。</summary>
+    private bool ThrottleApplies(SyncTrigger trigger) => trigger switch
+    {
+        SyncTrigger.Summoned => _config.Behavior.Sync.ThrottleOnSummon,
+        SyncTrigger.Hidden => _config.Behavior.Sync.ThrottleOnHide,
+        SyncTrigger.PageTurn => _config.Behavior.Sync.ThrottleOnPageTurn,
+        SyncTrigger.Interval => _config.Behavior.Sync.ThrottleOnInterval,
+        _ => _config.Behavior.Sync.ThrottleOnExit,
+    };
+
+    /// <summary>
+    /// 到达一个同步时机：按配置决定是否同步、向哪个方向同步。
+    ///
+    /// 不阻塞调用方（鼠标事件、窗口显隐与定时器均在界面线程上），网络往返交由
+    /// <see cref="RunSyncAsync"/> 执行。此处依次过滤：动作为 None；无可同步的位置；
+    /// 单飞（上次未返回则不叠加）；节流（距上次同步过近则跳过）。
+    ///
+    /// 两处例外：本地书没有服务端进度，四个动作均不适用，但唤出时探活一次，
+    /// 使页脚的服务端状态保持真实；「不操作」与无可同步的位置都直接跳过。
+    ///
+    /// 返回这次同步的任务，被跳过时为 null：退出那一档要等它落地才关（见 <see cref="ExitAfterSyncAsync"/>）。
+    /// </summary>
+    private Task? StartSync(SyncTrigger trigger)
+    {
+        var action = ActionFor(trigger);
+        if (action == SyncAction.None)
+        {
+            return null;
+        }
+
+        // 锚点 (0,0) 表示尚未读到正文，此时上传会把服务端进度重置到第一章。
+        if (_session.CurrentBook is not { } book || !_session.HasPosition)
+        {
+            return null;
+        }
+
+        var now = DateTime.UtcNow;
+        var window = TimeSpan.FromSeconds(SyncSettings.ClampThrottle(_config.Behavior.Sync.ThrottleSeconds));
+        var throttled = ThrottleApplies(trigger) && now - _lastProgressWrite < window;
+
+        if (SourceFor(book.BookUrl).ProgressSink is null)
+        {
+            // 本地书：进度没有服务端副本。唤出时探活一次，刷新页脚与徽章上的服务端状态
+            // （探活只读取服务端书架，不涉及本机位置）。
+            if (trigger == SyncTrigger.Summoned &&
+                !throttled &&
+                !string.IsNullOrWhiteSpace(_config.Behavior.ServerAddress))
+            {
+                _lastProgressWrite = now;
+                _ = ProbeAsync();
+            }
+
+            return null;
+        }
+
+        if (_syncInFlight || throttled)
+        {
+            return null;
+        }
+
+        // 时间戳与单飞标记在此先置位：后续请求异步执行，同一批触发可能连续到达。
+        _lastProgressWrite = now;
+        _syncInFlight = true;
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            // 界面已关闭（正在退出），无会话可同步。
+            _syncInFlight = false;
+            return null;
+        }
+
+        // 交由 dispatcher 执行：调用方可能是全局鼠标钩子（回调发生于消息泵内部），
+        // 此时 SynchronizationContext 未必属于界面线程，而后续流程要访问会话与阅读页。
+        // Unwrap 拿到的是「里面那次同步真的结束」——退出那一档等的是它。
+        // 也留一份在字段上：单飞挡下退出那次新请求时，退出等的是仍然在飞的这一份。
+        var task = dispatcher.InvokeAsync(() => RunSyncAsync(trigger, action)).Task.Unwrap();
+        _syncInFlightTask = task;
+        return task;
+    }
+
+    /// <summary>按配置同步一次，不等结果。窗口显隐、翻页、固定间隔都走这里。</summary>
+    private void RequestSync(SyncTrigger trigger) => _ = StartSync(trigger);
+
+    /// <summary>
+    /// 执行一次自动同步。<paramref name="action"/> 决定方向：Push 上传本机位置；
+    /// Pull 先取服务端书架（durChapterTime 在其中）再跳转；Compare 比较两端时间戳后择一执行。
+    ///
+    /// 本路径不产生界面提示：结果只反映在徽章与页脚的服务端状态上。
+    /// </summary>
+    private async Task RunSyncAsync(SyncTrigger trigger, SyncAction action)
+    {
+        // 单飞标记由 RequestSync 置位，此处仅负责复位。
+        try
+        {
+            if (_session.CurrentBook is not { } book)
+            {
+                return;
+            }
+
+            if (action == SyncAction.Push)
+            {
+                // 固定间隔会周期性触发，因此额外判断位置是否与上次发送的一致。
+                if (trigger == SyncTrigger.Interval)
+                {
+                    if (_lastSent is { } sent && sent.BookUrl == book.BookUrl && sent.Anchor == _session.Anchor)
+                    {
+                        return;
+                    }
+
+                    // 本路径不经过翻页与隐藏，位置及其时间戳需在此落盘：
+                    // 上传使用的时间戳取自本机记录（见 WriteProgressAsync）。
+                    PersistAnchor();
+                }
+
+                await FlushProgressAsync();
+                return;
+            }
+
+            // Pull 与 Compare 都需要服务端记录的位置，它只存在于书架项中。
+            var (entries, error) = await FetchWebShelfAsync();
+            if (error is not null)
+            {
+                // 够不着的情况已由 NoteServerFailure 记入徽章。
+                return;
+            }
+
+            // 请求期间可能已切换书籍。
+            if (_session.CurrentBook?.BookUrl != book.BookUrl)
+            {
+                return;
+            }
+
+            if (entries.FirstOrDefault(e => e.Book.BookUrl == book.BookUrl) is not { } entry)
+            {
+                // 服务端书架不含此书（已删除，或已更换服务端）。
+                return;
+            }
+
+            var (anchor, posMapper, originTime) = action == SyncAction.Compare
+                ? ReadingPositionRestore.For(entry, _progress.Positions, _progress.PositionTimes)
+                : ReadingPositionRestore.FromServer(entry);
+
+            // Compare 返回 null 换算函数表示判定采用本机位置，此时上传。
+            if (action == SyncAction.Compare && posMapper is null)
+            {
+                await FlushProgressAsync();
+                return;
+            }
+
+            await ApplyRemoteAnchorAsync(anchor, posMapper, originTime);
+        }
+        finally
+        {
+            _syncInFlight = false;
+        }
+    }
+
+    /// <summary>跳转到服务端记录的位置。已在同一位置时不动作，避免重排当前页。</summary>
+    private async Task ApplyRemoteAnchorAsync(ReadingAnchor anchor, Func<string, int, int>? posMapper, long originTime)
+    {
+        if (IsAlreadyAt(anchor, posMapper))
         {
             return;
         }
 
-        if (!force && DateTime.UtcNow - _lastProgressWrite < ProgressThrottle)
+        var outcome = await _session.GoToChapterAsync(anchor.ChapterIndex, anchor.ChapterPos, posMapper);
+        if (!outcome.IsSuccess)
         {
+            NoteServerFailure(outcome.ErrorMessage);
             return;
         }
 
-        _ = FlushProgressAsync();
+        PersistAnchor(originTime);
+        _reading?.RenderPage();
     }
 
     /// <summary>
-    /// 临走再回传一次，并且等它落地（最多等 <see cref="ProgressFlushWait"/>）。等的是界面线程，
-    /// 但这条链从头到尾都不回到界面线程（写回那一步是 ConfigureAwait(false)），两边不会互相卡住；
-    /// 而且调用它的地方全局鼠标钩子已经先摘掉了，等这一会儿不会拖住别的程序。
-    ///
-    /// 这一次不回写徽章：进程马上就走，这个结论没人看得到——何况界面线程正卡在下面这个
-    /// Wait 里，回写还得绕一圈才回得来。
+    /// 服务端位置是否即当前位置。比较前需换算到本项目的原始下标，换算依赖本章正文；
+    /// 正文不可用时返回 false，由导航流程取回正文后重新定位。
     /// </summary>
-    public void FlushProgressAndWait() => FlushProgressAsync(updatesBadge: false).Wait(ProgressFlushWait);
+    private bool IsAlreadyAt(ReadingAnchor anchor, Func<string, int, int>? posMapper)
+    {
+        if (anchor.ChapterIndex != _session.Anchor.ChapterIndex)
+        {
+            return false;
+        }
+
+        if (_session.RawChapterText is not { } raw)
+        {
+            return false;
+        }
+
+        var pos = posMapper is null ? anchor.ChapterPos : posMapper(raw, anchor.ChapterPos);
+        return pos == _session.Anchor.ChapterPos;
+    }
+
+    /// <summary>
+    /// 关机路径上的最后一道保险：把当前位置回传一次并等它落地（上限 <see cref="ProgressFlushWait"/>）。
+    ///
+    /// 它只在上传方向上有意义——写入链不回到界面线程（末段为 ConfigureAwait(false)），
+    /// 而 OnExit 里界面线程是被阻塞着等的（见 <see cref="App.OnExit"/>）。
+    /// 配置成强制拉取时它整个跳过——那一次的方向是「服务端覆盖本机」，临走前再上传一遍
+    /// 正好把刚采纳的位置反着盖回去（<see cref="ExitAfterSyncAsync"/> 已按配置执行过）。
+    ///
+    /// 位置与上次成功发送的一致时不再发一次：那条路刚刚发过（见 <see cref="StartSync"/>）。
+    ///
+    /// 窗口在这里就先收起来：各条关机路径都从这里过，而下面那次等待不该让人对着一个
+    /// 已经决定要关的窗口。
+    /// </summary>
+    public void FlushProgressAndWait()
+    {
+        HideWindows();
+
+        // 只在退出那一档的方向可能上传时才补这一次：配置成强制拉取时，本机位置不该在临走前
+        // 盖掉服务端那份（ExitAfterSyncAsync 已经按配置拉过一次了）。
+        if (ActionFor(SyncTrigger.Exit) is SyncAction.None or SyncAction.Pull)
+        {
+            return;
+        }
+
+        if (_session.CurrentBook is { } book &&
+            _lastSent is { } sent &&
+            sent.BookUrl == book.BookUrl &&
+            sent.Anchor == _session.Anchor)
+        {
+            return;
+        }
+
+        var budget = RemainingExitBudget();
+        if (budget <= TimeSpan.Zero)
+        {
+            return;
+        }
+        // 这一次不回写徽章：进程马上就走，这个结论没人看得到——何况界面线程正卡在下面这个
+        // Wait 里，回写还得排到它后面才轮得到。
+        FlushProgressAsync(updatesBadge: false).Wait(budget);
+    }
+
+    /// <summary>
+    /// 这一次关机还剩多少等待预算。两次等待（<see cref="ExitAfterSyncAsync"/> 与
+    /// <see cref="FlushProgressAndWait"/>）共用 <see cref="ProgressFlushWait"/> 这一份总量，
+    /// 于是「点了退出到进程真的结束」有个确定的上限。
+    /// </summary>
+    private TimeSpan RemainingExitBudget()
+    {
+        if (_exitStartedTicks == 0)
+        {
+            return ProgressFlushWait;
+        }
+
+        var spent = TimeSpan.FromMilliseconds(Environment.TickCount64 - _exitStartedTicks);
+        return spent >= ProgressFlushWait ? TimeSpan.Zero : ProgressFlushWait - spent;
+    }
+
+    /// <summary>
+    /// 退出前把窗口收起来：后面最多还要等一次同步（上限 <see cref="ProgressFlushWait"/>），
+    /// 不该让人对着一个已经决定要关的窗口。取色放大镜也在其中。
+    /// </summary>
+    private void HideWindows()
+    {
+        _pickOverlay?.Hide();
+        _reading?.Hide();
+        _manage?.Hide();
+    }
+
+    /// <summary>
+    /// 退出之前先把「退出程序」这一档配置的动作执行完（最多等 <see cref="ProgressFlushWait"/>），再关。
+    ///
+    /// 不阻塞界面线程：等待是 await 出去的，续体回到界面线程才 Shutdown，两者不会互相卡住。
+    /// 这样拉取与比较时间在这里也真的能做完——换成阻塞等待的话，它们的续体永远回不到界面线程，
+    /// 只会等到超时然后什么都没发生。窗口此时已经收起来了（见 <see cref="HideWindows"/>），
+    /// 所以这段时间对用户来说就是「程序已经关掉了」。
+    /// 这里同时开始计时：OnExit 里那道保险只拿剩下的时间（见 <see cref="RemainingExitBudget"/>）。
+    /// </summary>
+    private async Task ExitAfterSyncAsync()
+    {
+        _exitStartedTicks = Environment.TickCount64;
+
+        try
+        {
+            // 单飞挡下退出那一档的新请求时，等的是仍在飞的那一次：那条路刚刚发过，
+            // 而它随进程一起消失就等于这一档什么都没做。
+            if ((StartSync(SyncTrigger.Exit) ?? _syncInFlightTask) is { } sync)
+            {
+                await Task.WhenAny(sync, Task.Delay(ProgressFlushWait));
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            ShutdownApplication();
+        }
+    }
+
+    /// <summary>关掉程序。可能要从不持有 dispatcher 的线程上调进来，所以显式回到界面线程。</summary>
+    private static void ShutdownApplication()
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            Application.Current?.Shutdown();
+            return;
+        }
+
+        dispatcher.InvokeAsync(() => Application.Current?.Shutdown());
+    }
 
     /// <summary>把当前位置立刻回传一次，并把这次回传的任务交给调用方。</summary>
     /// <param name="updatesBadge">这次回传的结论要不要写进徽章。见 <see cref="WriteProgressAsync"/>。</param>
@@ -1433,90 +1924,77 @@ internal sealed class AppHost : IDisposable
     }
 
     /// <summary>
-    /// 心跳：位置跟上次回传出去的不一样就补发一次——先落盘（把时间刷成现在），再回传。
-    ///
-    /// 补的是「最后那一次」：翻页那条路被节流吞掉的位置，如果用户接着不翻页、也不隐藏窗口，
-    /// 原本要等到隐藏或退出才发得出去。翻页那条路已经发过的位置不会再发（判据是同一份记录），
-    /// 所以两条路不重叠；这次回传也不受节流控制——它本来就是「跳一次最多补发一次」。
-    /// </summary>
-    private void TickProgress()
-    {
-        if (_session.CurrentBook is not { } book || !_session.HasPosition)
-        {
-            return;
-        }
-
-        // 本地书没有回传能力：它的位置本来就没有服务端那一份，跳下去只会周期性地白写配置
-        // （而且 WriteProgressAsync 在那儿是直接返回的，_lastSent 永远记不上账）。
-        if (SourceFor(book.BookUrl).ProgressSink is null)
-        {
-            return;
-        }
-
-        // 上次回传还没落地就别叠。
-        if (_progressWriteInFlight)
-        {
-            return;
-        }
-
-        if (_lastSent is { } sent && sent.BookUrl == book.BookUrl && sent.Anchor == _session.Anchor)
-        {
-            return;
-        }
-
-        PersistAnchor();
-        _ = FlushProgressAsync();
-    }
-
-    /// <summary>
     /// 「拉取进度」：问服务端这本书读到哪了，直接落到那儿。
     ///
-    /// <b>不比时间戳</b>——「谁写得晚听谁」只管自动那几条路（打开书、心跳、隐藏窗口、退出）；
+    /// <b>不比较时间</b>——「取较晚的一份」只用于自动同步的几个时机（打开书、固定间隔、隐藏窗口、退出）；
     /// 手动两颗按钮是互相对称的强制单向：拉取用服务端的覆盖本机，上传用本机的覆盖服务端。
     /// 不这样，本机刚翻过页、时间戳更新，拉取就成了空动作：本机更晚时只报一句「保留这一章
     /// 不动」，同一章内更是直接说「与当前一致」——服务端在这一章里的偏移根本不生效。
     /// 代价是显式拉取可能把本机的位置改旧，那是这个动作本身的意思。
     /// </summary>
-    public async Task PullProgressAsync()
+    public Task PullProgressAsync() => PullCoreAsync(announce: true);
+
+    /// <summary>
+    /// 拉取的核心。announce 只管「要不要出声」：手动那颗按钮要当场给答复；换服务端地址那一路是
+    /// 自动的，不打扰正文——成败由徽章与页脚体现。两边方向一致：都是强制拉取，不比时间。
+    ///
+    /// expectedBookUrl 给自动那一路用：请求飞在路上时用户可能已经在书架上开了别的书，
+    /// 那就别拿旧书的位置去动现在这本（手动那颗按钮是当场按的，不需要这道闸）。
+    /// </summary>
+    private async Task PullCoreAsync(bool announce, string? expectedBookUrl = null)
     {
+        void Say(string message)
+        {
+            if (announce)
+            {
+                ShowReadingToast(message);
+            }
+        }
+
         if (_session.CurrentBook is not { } book)
         {
-            ShowReadingToast("还没有打开书");
+            Say("还没有打开书");
             return;
         }
 
         if (SourceFor(book.BookUrl).ProgressSink is null)
         {
-            ShowReadingToast("本地书没有服务端进度，位置只存在本机");
+            Say("本地书没有服务端进度，位置只存在本机");
             return;
         }
 
         var (entries, error) = await FetchWebShelfAsync();
         if (error is not null)
         {
-            ShowReadingToast(error);
+            Say(error);
+            return;
+        }
+
+        // 请求期间可能已切换书籍（换地址那一路会先把人送回书架）。
+        if (expectedBookUrl is not null && _session.CurrentBook?.BookUrl != expectedBookUrl)
+        {
             return;
         }
 
         if (entries.FirstOrDefault(e => e.Book.BookUrl == book.BookUrl) is not { } entry)
         {
-            ShowReadingToast("这本书不在服务端书架上");
+            Say("这本书不在服务端书架上");
             return;
         }
 
         // 显式动作：要的就是服务端停在哪。不比时间戳，也不因为「本机这份更晚」而不动。
-        var (anchor, posMapper) = ReadingPositionRestore.FromServer(entry);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.FromServer(entry);
 
         var outcome = await _session.GoToChapterAsync(anchor.ChapterIndex, anchor.ChapterPos, posMapper);
         if (!outcome.IsSuccess)
         {
-            ShowReadingToast(outcome.ErrorMessage);
+            Say(outcome.ErrorMessage);
             return;
         }
 
-        PersistAnchor();
+        PersistAnchor(originTime);
         _reading?.RenderPage();
-        ShowReadingToast($"已拉取服务端进度：{_session.ChapterTitle}");
+        Say($"已拉取服务端进度：{_session.ChapterTitle}");
     }
 
     /// <summary>
@@ -1564,7 +2042,7 @@ internal sealed class AppHost : IDisposable
     /// </returns>
     /// <param name="updatesBadge">
     /// 这次回传的结论要不要写进徽章。要：送达即绿、够不着即红——徽章因此不必等下一次探活
-    /// 才知道服务端好了。只有「换地址」和「退出」两条路不要，理由各自写在那边。
+    /// 才知道服务端好了。只有「退出」那条路不要，理由写在那边。
     /// </param>
     private async Task<string?> WriteProgressAsync(ReadingAnchor anchor, string chapterTitle, string? rawChapterText, bool updatesBadge)
     {
@@ -1583,30 +2061,25 @@ internal sealed class AppHost : IDisposable
 
         // 正文没到手就没法换算：直接发原始下标，等于把本项目的下标空间当成服务端那个用，
         // 带图章节里这个数会偏掉「排在它前面的那些图片的长度」——实测一章能偏十万字符，比不发更糟。
-        // 不发也不丢：翻页、心跳、隐藏窗口、退出都会再试，正文迟早到手。
+        // 不发送也不会丢失：翻页、固定间隔、隐藏窗口、退出时都会重试。
         if (rawChapterText is null)
         {
             return "这一章的正文还没读进来，位置没有回传";
         }
 
-        _progressWriteInFlight = true;
         try
         {
             // 时间用「这次回传携带的位置是什么时候在 progress.json 里记下的」，不是「现在」：两边同一个口径，
             // 比时间才比得出「谁最近读过」（见 ReadingPositionRestore）。查不到（旧版 config 搬过来的位置、
-            // 或换地址那种不落盘的回传）就退回现在——总比发个 0 把服务端的时间戳抹掉好。
+            // 或从没落过盘）就退回现在——总比发个 0 把服务端的时间戳抹掉好。
             var stamp = _progress.PositionTimes.TryGetValue(book.BookUrl, out var recorded)
                 ? recorded
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
             // 服务端按书名加作者匹配书籍；同名同作者会写串，这里只记日志不打扰用户。
-            var outcome = await sink.SaveProgressAsync(new BookProgress(
-                book.Name,
-                book.Author,
-                anchor.ChapterIndex,
-                LegadoPosition.ToServer(rawChapterText, chapterTitle, anchor.ChapterPos),
-                stamp,
-                chapterTitle)).ConfigureAwait(false);
+            var outcome = await sink
+                .SaveProgressAsync(BuildProgress(book, anchor, chapterTitle, rawChapterText, stamp))
+                .ConfigureAwait(false);
 
             if (outcome.IsSuccess)
             {
@@ -1631,11 +2104,25 @@ internal sealed class AppHost : IDisposable
             System.Diagnostics.Debug.WriteLine(ex);
             return $"回传进度时出错：{ex.Message}";
         }
-        finally
-        {
-            _progressWriteInFlight = false;
-        }
     }
+
+    /// <summary>
+    /// 回传用的那条记录。章内偏移在这里换算到服务端的下标空间（见 <see cref="LegadoPosition"/>），
+    /// 时间用「这个位置是什么时候读到的」，不是「现在」。
+    /// </summary>
+    private static BookProgress BuildProgress(
+        Book book,
+        ReadingAnchor anchor,
+        string chapterTitle,
+        string rawChapterText,
+        long stamp) =>
+        new(
+            book.Name,
+            book.Author,
+            anchor.ChapterIndex,
+            LegadoPosition.ToServer(rawChapterText, chapterTitle, anchor.ChapterPos),
+            stamp,
+            chapterTitle);
 
     public void MarkOnboardingSeen()
     {
@@ -1973,14 +2460,21 @@ internal sealed class AppHost : IDisposable
 
     public void RequestExit()
     {
-        // 先把全局鼠标钩子摘掉。它是整个伪装面里唯一会影响**别的程序**的东西：只要它还挂着
-        // 而本进程又不再泵消息，全机器的鼠标就都会卡在它的超时上。退出这一路万一再出别的问题，
-        // 至少不会把别人的鼠标拖住。（Dispose 里还会再摘一次，它是幂等的。）
+        // 两个全局副作用先摘掉：低级鼠标钩子与全局热键。它们是这个进程里唯一会影响
+        // **别的程序**的东西（钩子挂着而进程不再泵消息，全机器的鼠标都会卡在它的超时上），
+        // 而且摘下之后，接下来这段等待里没有任何输入还能作用到这个即将退出的进程上。
+        // Dispose 里还会各摘一次，两者都是幂等的。
         _mouse?.Dispose();
+        _hotkeys?.Dispose();
+        _progressTimer.Stop();
 
         PersistAnchor();
-        FlushProgressAndWait();
-        Application.Current.Shutdown();
+
+        // 先把窗口收起来（界面仍在泵消息，只是不再显示任何东西）。
+        HideWindows();
+
+        // 按配置把这一档的动作做完再关：等的是那次同步本身，不是界面线程（见 ExitAfterSyncAsync）。
+        _ = ExitAfterSyncAsync();
     }
 
     public void Dispose()

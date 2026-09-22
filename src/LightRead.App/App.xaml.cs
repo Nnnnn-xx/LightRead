@@ -116,7 +116,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // 临走把最后一次进度发出去，并且等它落地（最多一秒，见 AppHost.ProgressFlushWait）。
+        // 临走把最后一次进度发出去，并且等它落地（最多十秒，见 AppHost.ProgressFlushWait）。
         // 它若要失败，也绝不能让后面的 Dispose 被跳过——
         // 那里面摘的是全局鼠标钩子，漏摘的后果是全机器的鼠标都卡在它的超时上。
         try

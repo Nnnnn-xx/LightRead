@@ -42,4 +42,16 @@ public sealed record ServerStatus(ServerState State, string Detail)
         ServerState.Connected => "服务端：已连接",
         _ => "服务端：连接失败",
     };
+
+    /// <summary>
+    /// 阅读页页脚上显示的文字，短于 <see cref="Label"/>。
+    /// 与徽章取自同一份快照，两处结论必然一致；未配置不表述为「已断开」（未填地址并非连不上）。
+    /// </summary>
+    public string FooterLabel => State switch
+    {
+        ServerState.NotConfigured => "web 未配置",
+        ServerState.Testing => "web 检测中",
+        ServerState.Connected => "web 已连接",
+        _ => "web 已断开",
+    };
 }

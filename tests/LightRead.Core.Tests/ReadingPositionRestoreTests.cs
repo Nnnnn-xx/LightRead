@@ -56,8 +56,9 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
         var times = new Dictionary<string, long> { [WebUrl] = 1000 };
 
-        var (anchor, posMapper) = ReadingPositionRestore.For(Web(766, 1479, 2000), positions, times);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(Web(766, 1479, 2000), positions, times);
 
+        Assert.Equal(2000, originTime);   // 采纳服务端那份：达到时间一并带过来
         Assert.Equal(new ReadingAnchor(766, 1479), anchor);
         Assert.NotNull(posMapper);
     }
@@ -68,8 +69,9 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
         var times = new Dictionary<string, long> { [WebUrl] = 2000 };
 
-        var (anchor, posMapper) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
 
+        Assert.Equal(0, originTime);      // 采用本机那份：时间本来就在本机记录里
         Assert.Equal(new ReadingAnchor(800, 120), anchor);
         Assert.Null(posMapper);   // 本机记的本来就是原始下标
     }
@@ -80,7 +82,7 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
         var times = new Dictionary<string, long> { [WebUrl] = 1000 };
 
-        var (anchor, _) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
+        var (anchor, _, _) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
 
         Assert.Equal(new ReadingAnchor(766, 1479), anchor);
     }
@@ -91,7 +93,7 @@ public class ReadingPositionRestoreTests
         // 旧 config.json 里留下的位置没有时间——「时间未知」一律让服务端赢。
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
 
-        var (anchor, _) = ReadingPositionRestore.For(Web(766, 1479, 5), positions, NoTimes);
+        var (anchor, _, _) = ReadingPositionRestore.For(Web(766, 1479, 5), positions, NoTimes);
 
         Assert.Equal(new ReadingAnchor(766, 1479), anchor);
     }
@@ -103,8 +105,9 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
         var times = new Dictionary<string, long> { [WebUrl] = 1000 };
 
-        var (anchor, posMapper) = ReadingPositionRestore.For(Web(5, 0, 0), positions, times);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(Web(5, 0, 0), positions, times);
 
+        Assert.Equal(0, originTime);      // 本机那份胜出，同样不需要来源时间
         Assert.Equal(new ReadingAnchor(800, 120), anchor);
         Assert.Null(posMapper);
     }
@@ -112,7 +115,7 @@ public class ReadingPositionRestoreTests
     [Fact]
     public void web书没存过本机位置时用服务端进度()
     {
-        var (anchor, _) = ReadingPositionRestore.For(Web(5, 0, 1000), NoPositions, NoTimes);
+        var (anchor, _, _) = ReadingPositionRestore.For(Web(5, 0, 1000), NoPositions, NoTimes);
 
         Assert.Equal(new ReadingAnchor(5, 0), anchor);
     }
@@ -120,7 +123,7 @@ public class ReadingPositionRestoreTests
     [Fact]
     public void web书的章内位置要换算回原始正文下标()
     {
-        var (_, posMapper) = ReadingPositionRestore.For(Web(0, 4, 1000), NoPositions, NoTimes);
+        var (_, posMapper, _) = ReadingPositionRestore.For(Web(0, 4, 1000), NoPositions, NoTimes);
 
         Assert.NotNull(posMapper);
         // 服务端的数是「手机排版文本里的下标」：图片整段占一个字符。
@@ -142,8 +145,9 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [WebUrl] = new(800, 120) };
         var times = new Dictionary<string, long> { [WebUrl] = 9000 };
 
-        var (fromServer, serverMapper) = ReadingPositionRestore.FromServer(Web(766, 1479, 1000));
-        var (compared, _) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
+        var (fromServer, serverMapper, originTime) = ReadingPositionRestore.FromServer(Web(766, 1479, 1000));
+        Assert.Equal(1000, originTime);   // 显式拉取也把服务端的时间一并带过来
+        var (compared, _, _) = ReadingPositionRestore.For(Web(766, 1479, 1000), positions, times);
 
         Assert.Equal(new ReadingAnchor(766, 1479), fromServer);   // 显式拉取：服务端停在哪就是哪
         Assert.Equal(new ReadingAnchor(800, 120), compared);       // 自动打开：本机更晚，听本机的
@@ -157,8 +161,9 @@ public class ReadingPositionRestoreTests
         var positions = new Dictionary<string, ReadingAnchor> { [entry.Book.BookUrl] = new(7, 42) };
         var times = new Dictionary<string, long> { [entry.Book.BookUrl] = 2000 };
 
-        var (anchor, posMapper) = ReadingPositionRestore.For(entry, positions, times);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(entry, positions, times);
 
+        Assert.Equal(0, originTime);      // 本地书没有服务端那一份
         Assert.Equal(new ReadingAnchor(7, 42), anchor);
         Assert.Null(posMapper);
     }
@@ -166,8 +171,9 @@ public class ReadingPositionRestoreTests
     [Fact]
     public void 本地书没存过进度就从第一章开头开始()
     {
-        var (anchor, posMapper) = ReadingPositionRestore.For(Local(), NoPositions, NoTimes);
+        var (anchor, posMapper, originTime) = ReadingPositionRestore.For(Local(), NoPositions, NoTimes);
 
+        Assert.Equal(0, originTime);      // 本地书没有服务端那一份
         Assert.Equal(ReadingAnchor.Start, anchor);
         Assert.Null(posMapper);
     }

@@ -13,8 +13,8 @@ namespace LightRead.App.Views;
 
 /// <summary>
 /// 阅读窗：无边框、不进任务栏、不进 Alt+Tab、不被录屏捕获。
-/// 鼠标：四周六像素交给系统原生缩放；其余区域（页脚那一行也算）按下即准备拖动，
-/// 位移超过阈值才算拖，否则抬起时翻页——左键下一页、右键上一页，左右键同按唤出菜单。
+/// 鼠标：四周六像素交由系统缩放；其余区域按下即准备拖动，位移超过阈值判定为拖动，
+/// 否则抬起时翻页（左键下一页、右键上一页）。页脚不再特殊：点它同样翻页。
 /// </summary>
 internal sealed class ReadingWindow : Window
 {
@@ -42,7 +42,14 @@ internal sealed class ReadingWindow : Window
     /// <summary>菜单叠加层的按钮。换配色时要跟着变，所以留一份引用。</summary>
     private readonly List<Button> _hubButtons = [];
     private readonly PageRenderer _renderer = new();
-    private readonly TextBlock _footer = new();
+    /// <summary>
+    /// 页脚：左侧为服务端状态，右侧为章节进度。两端对齐，所以用 Grid 而不是一个文本控件；
+    /// 是否显示由外观配置决定，见 <see cref="LightRead.Core.Config.FooterOptions.Show"/>。
+    /// </summary>
+    private readonly Grid _footer = new();
+
+    private readonly TextBlock _footerServer = new();
+    private readonly TextBlock _footerProgress = new();
     private readonly Grid _hubOverlay = new();
     private readonly TextBlock _hubTitle = new();
     private readonly Grid _onboarding = new();
@@ -68,9 +75,6 @@ internal sealed class ReadingWindow : Window
     private bool _overlayConsumedClick;
     private bool _chaptersOpen;
 
-    /// <summary>左右键同按这一轮「和弦」是否已经处理过。</summary>
-    private bool _chordActive;
-
     public ReadingWindow(AppHost host)
     {
         _host = host;
@@ -89,11 +93,12 @@ internal sealed class ReadingWindow : Window
         SnapsToDevicePixels = true;
 
         BuildLayout();
+        // 页脚左侧文字随服务端状态变化，与管理窗徽章订阅同一事件。
+        _host.ServerStatusChanged += UpdateFooterServerStatus;
 
         _root.MouseMove += OnRootMouseMove;
         _root.MouseLeftButtonDown += OnRootMouseDown;
         _root.MouseLeftButtonUp += OnRootMouseUp;
-        _root.MouseRightButtonDown += OnRootMouseRightButtonDown;
         _root.MouseWheel += OnRootMouseWheel;
         _root.MouseRightButtonUp += OnRootMouseRightButtonUp;
         _root.SizeChanged += (_, _) => _host.Relayout();
@@ -145,10 +150,16 @@ internal sealed class ReadingWindow : Window
             Math.Max(0, footerMargin.Top),
             Math.Max(0, footerMargin.Right),
             Math.Max(0, footerMargin.Bottom));
-        _footer.Foreground = new SolidColorBrush(
-            ScreenColor.FromHex(profile.Foreground, Colors.Gainsboro) is var color
-                ? Color.FromArgb(140, color.R, color.G, color.B)
-                : Colors.Gainsboro);
+
+        // 页脚可以整行关掉：关掉之后它与它占的高度一起退出排版（折叠元素连自己的边距也
+        // 不再占位），正文区一直用到窗口下沿——此时正文的下边距对应的就是与窗口的距离。
+        // 随后 AppHost.ApplyAppearance 会按新高度重排，所以这一改立刻生效。
+        _footer.Visibility = profile.Footer.Show ? Visibility.Visible : Visibility.Collapsed;
+        // 两处文字同一配色：略微透明，与正文区分，同时保持低对比度。
+        var footerColor = ScreenColor.FromHex(profile.Foreground, Colors.Gainsboro);
+        var footerForeground = new SolidColorBrush(Color.FromArgb(140, footerColor.R, footerColor.G, footerColor.B));
+        _footerServer.Foreground = footerForeground;
+        _footerProgress.Foreground = footerForeground;
 
         // 叠加层跟阅读页同色，不再压一层灰黑半透明：菜单一出现就"换了个界面"，
         // 在伪装场景里太唐突。同背景色 + 同文字颜色，它看起来就是这一页的一部分。
@@ -287,19 +298,10 @@ internal sealed class ReadingWindow : Window
         // 两边一旦不同源，段间距就会把正文挤出页面底部。
         _renderer.ParagraphSpacing = Math.Max(0, profile.ParagraphSpacing) * lineHeight;
 
-        _footer.Text = BuildFooterText();
-        var footerVisible = !string.IsNullOrEmpty(_footer.Text);
-        var want = footerVisible ? Visibility.Visible : Visibility.Collapsed;
-        if (_footer.Visibility != want)
-        {
-            // 页脚出现或消失会改变正文可用高度（PageArea 就是渲染器的实际尺寸），
-            // 而分页是按旧高度算的——不重算的话，最后一行会压进页脚那一带，
-            // 或者反过来在底部空出一条。两个方向都是同一个原因。
-            //
-            // 重算会再次走到这里，但那一次可见性已经相等，不会递归。
-            _footer.Visibility = want;
-            _host.Relayout();
-        }
+        // 页脚自首帧起即参与排版（是否显示由外观配置决定）：正文区高度不随进度文本的
+        // 有无而变化，因此此处无需再触发布局重算。
+        _footerProgress.Text = BuildFooterText();
+        _footerServer.Text = _host.Server.FooterLabel;
         _hubTitle.Text = string.IsNullOrEmpty(session.ChapterTitle) ? session.BookName : session.ChapterTitle;
     }
 
@@ -393,8 +395,25 @@ internal sealed class ReadingWindow : Window
         Grid.SetRow(_pageHost, 0);
         grid.Children.Add(_pageHost);
 
-        _footer.FontSize = 11;
-        _footer.HorizontalAlignment = HorizontalAlignment.Right;
+        // 页脚：左侧状态、右侧进度，字号相同。
+        // 背景透明：页脚不是独立的热区，点它与点正文同义。
+        // 高度不设下限：11 号字在 Microsoft YaHei UI 下的行高约 14，撑到 18 会让文字上下
+        // 各多出约 2px，看起来像它自带了内边距。让行高自己决定，文字正好占满这一行。
+        _footer.Background = Brushes.Transparent;
+        _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        foreach (var line in new[] { _footerServer, _footerProgress })
+        {
+            line.FontSize = 11;
+            line.VerticalAlignment = VerticalAlignment.Center;
+        }
+
+        _footerServer.HorizontalAlignment = HorizontalAlignment.Left;
+        _footerProgress.HorizontalAlignment = HorizontalAlignment.Right;
+        _footer.Children.Add(_footerServer);
+        _footer.Children.Add(_footerProgress);
+        Grid.SetColumn(_footerProgress, 1);
         Grid.SetRow(_footer, 1);
         grid.Children.Add(_footer);
 
@@ -578,13 +597,14 @@ internal sealed class ReadingWindow : Window
                    操作说明（点击任意处关闭）
 
                    翻页　左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。
-                   菜单　左右键同时按下打开（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。
+                   页脚　左边显示 web 服务端状态（已连接 / 已断开 / 未配置 / 检测中），右边是本章与全书进度；可在设置页整行关闭。
+                   菜单　按 M 开合（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。
                    目录　目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。
                    移动　任意位置按住并拖动即移动窗口。
                    缩放　拖动窗口边缘为系统原生缩放，支持贴边吸附。
 
                    自动隐藏　鼠标移出窗口即隐藏；在消失位置双击可重新唤出。
-                   快捷键　总开关关闭时其余快捷键全部失效；翻页翻章只在阅读页显示着时生效。
+                   快捷键　总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。
                    其余配置　配色、字号、行距、字距、页边距与全部快捷键均在设置页。
                    """,
         };
@@ -731,8 +751,6 @@ internal sealed class ReadingWindow : Window
     }
 
     // ---- 鼠标手势 ----
-
-
     private void OnRootMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is Button)
@@ -740,76 +758,14 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
-        // 和弦要在「按下」这一刻判定：等抬起，一次和弦和两次独立单击就分不出来了。
-        // 判据用事件里的真实按键状态，而不是自己记的「谁按下过」——菜单叠层会吞掉
-        // 按下事件，自己记的那份状态在那种时候会失真。
-        if (TryFireChord(e))
-        {
-            return;
-        }
-
         _dragFired = false;
 
-        // 任意位置按下都能拖，不再限定顶部 20%，也不再等 400ms。
+        // 拖动以位移判定：超过阈值算拖动，没超过就算单击（页脚与正文同规则）。
         if (!_hubOpen && !_onboardingOpen && !_chaptersOpen)
         {
             _dragArmed = true;
             _dragOrigin = e.GetPosition(_root);
         }
-    }
-
-    private void OnRootMouseRightButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.OriginalSource is Button)
-        {
-            return;
-        }
-
-        if (TryFireChord(e))
-        {
-            e.Handled = true;
-        }
-    }
-
-    /// <summary>
-    /// 左右键同时按住 = 菜单，先左后右和先右后左都算。
-    /// </summary>
-    private bool TryFireChord(MouseButtonEventArgs e)
-    {
-        if (_chordActive ||
-            e.LeftButton != MouseButtonState.Pressed ||
-            e.RightButton != MouseButtonState.Pressed)
-        {
-            return false;
-        }
-
-        _chordActive = true;
-        _dragArmed = false;
-
-        // 和弦之前可能已经有一半点击落在菜单叠层上（它吃掉那次按下并记了一笔账）。
-        // 那笔账在这里核销：这一轮的动作是「开合菜单」，不是「关掉菜单再翻一页」。
-        _overlayConsumedClick = false;
-        ToggleHubMenu();
-        return true;
-    }
-
-    /// <summary>
-    /// 和弦那两个键抬起来时不该再履行各自的单击语义。返回 true 表示这次抬起已被吃掉。
-    /// </summary>
-    private bool SwallowChordRelease(MouseButtonEventArgs e)
-    {
-        if (!_chordActive)
-        {
-            return false;
-        }
-
-        if (e.LeftButton == MouseButtonState.Released && e.RightButton == MouseButtonState.Released)
-        {
-            // 两个都松开了，这一轮和弦结束；下一次左右同按才算新的一次。
-            _chordActive = false;
-        }
-
-        return true;
     }
 
     private void OnRootMouseMove(object sender, MouseEventArgs e)
@@ -851,11 +807,6 @@ internal sealed class ReadingWindow : Window
     {
         _dragArmed = false;
 
-        if (SwallowChordRelease(e))
-        {
-            return;
-        }
-
         if (_dragFired)
         {
             // 这一次是拖动，不是单击。
@@ -882,12 +833,6 @@ internal sealed class ReadingWindow : Window
 
     private void OnRootMouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (SwallowChordRelease(e))
-        {
-            e.Handled = true;
-            return;
-        }
-
         if (_overlayConsumedClick)
         {
             _overlayConsumedClick = false;
@@ -899,7 +844,7 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
-        // 右键单击 = 上一页。菜单改由左右键同按唤出（见 TryFireChord）。
+        // 右键单击 = 上一页。
         _ = _host.PreviousPageAsync();
         e.Handled = true;
     }
@@ -919,6 +864,12 @@ internal sealed class ReadingWindow : Window
         _ = forward ? _host.NextPageAsync() : _host.PreviousPageAsync();
         e.Handled = true;
     }
+
+    /// <summary>
+    /// 服务端状态变化时更新页脚左侧的文字。徽章与页脚订阅同一事件、读取同一份快照
+    /// （<see cref="AppHost.Server"/>），因此两者不会出现不一致，也无需轮询。
+    /// </summary>
+    private void UpdateFooterServerStatus() => _footerServer.Text = _host.Server.FooterLabel;
 
     private void OpenChapterList()
     {
@@ -957,7 +908,11 @@ internal sealed class ReadingWindow : Window
         }
     }
 
-    private void ToggleHubMenu()
+    /// <summary>
+    /// 开合阅读页菜单。它由「菜单」那条快捷键驱动（默认 M）——那条键只在阅读页显示着的时候
+    /// 注册，所以这里不必再判一次可见性。
+    /// </summary>
+    public void ToggleHubMenu()
     {
         if (_hubOpen)
         {

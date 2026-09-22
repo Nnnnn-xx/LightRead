@@ -68,7 +68,8 @@ internal sealed class BookshelfView : Grid
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        _search.Padding = new Thickness(6, 4, 6, 4);
+        // 内边距不在这里另设一份，交给窗口的隐式 TextBox 样式（8,5）：它和「导入 / 刷新」
+        // 两个按钮的纵向内边距相同，三者才会落在同一个高度上。
         _search.TextChanged += (_, _) =>
         {
             // 提示字只在空着的时候现身，所以跟着文字一起更新。
@@ -85,8 +86,8 @@ internal sealed class BookshelfView : Grid
         _placeholder.TextTrimming = TextTrimming.CharacterEllipsis;
         // 只负责看：不接鼠标，点在提示字上照样聚焦到输入框。
         _placeholder.IsHitTestVisible = false;
-        // 左沿对齐输入框里文字的起点：1 的边框 + 6 的内边距。
-        _placeholder.Margin = new Thickness(7, 0, 0, 0);
+        // 左沿对齐输入框里文字的起点：1 的边框 + 8 的内边距。
+        _placeholder.Margin = new Thickness(9, 0, 0, 0);
 
         // 提示字叠在输入框上，两者共用同一格。
         var searchLayer = new Grid();
@@ -107,7 +108,13 @@ internal sealed class BookshelfView : Grid
         _import.Margin = new Thickness(6, 0, 0, 0);
         _import.Click += (_, _) => _ = ImportAsync();
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        // 按钮默认纵向拉伸，而这一行的行高由「搜索框 + 过滤标签条」共同决定：标签条一出现，
+        // 两个按钮就会被拉得比输入框高出一截。顶部对齐让它们保持自身高度，与搜索框齐平。
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
         actions.Children.Add(_import);
         actions.Children.Add(_refresh);
         SetColumn(actions, 1);

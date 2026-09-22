@@ -113,4 +113,42 @@ public sealed class ConfigStoreTests : IDisposable
 
         Assert.True(store.Load().Behavior.RunAsAdministrator);
     }
+
+    [Fact]
+    public void 页脚默认显示关掉之后也读得回来()
+    {
+        var store = new ConfigStore(ConfigPath);
+        var config = new AppConfig();
+
+        // 默认显示：页脚是阅读页上唯一的进度出口，没有理由默认藏起来。
+        Assert.True(config.CurrentProfile.Footer.Show);
+
+        store.Save(config.WithCurrentProfile(
+            config.CurrentProfile with { Footer = config.CurrentProfile.Footer with { Show = false } }));
+
+        Assert.False(store.Load().CurrentProfile.Footer.Show);
+    }
+
+    [Fact]
+    public void 旧配置没写页脚开关时仍然显示页脚()
+    {
+        // 早先的 config.json 里没有 Footer.Show 这一项。读回来必须是「显示」，
+        // 否则升级一次，页脚会不声不响地消失。
+        File.WriteAllText(ConfigPath, """{ "Profiles": [ { "Name": "默认" } ] }""");
+
+        Assert.True(new ConfigStore(ConfigPath).Load().CurrentProfile.Footer.Show);
+    }
+
+    [Fact]
+    public void 菜单快捷键默认是M而且能改()
+    {
+        var store = new ConfigStore(ConfigPath);
+        var config = new AppConfig();
+
+        Assert.Equal("M", config.Behavior.MenuHotkey);
+
+        store.Save(config.WithBehavior(config.Behavior with { MenuHotkey = "Alt+Q" }));
+
+        Assert.Equal("Alt+Q", store.Load().Behavior.MenuHotkey);
+    }
 }

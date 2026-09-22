@@ -13,6 +13,9 @@ internal enum HotkeyAction
     /// 总开关关闭时由 AppHost 挡下来。
     /// </summary>
     ManageWindow,
+
+    /// <summary>阅读页菜单。与翻页翻章同档，只在阅读页显示着的时候注册。</summary>
+    Menu,
     PreviousPage,
     NextPage,
     PreviousChapter,
@@ -24,14 +27,16 @@ internal enum HotkeyAction
 
 /// <summary>
 /// 跑在一个隐藏的消息窗口上，所以跟两个可见窗口是不是显示着完全无关。
-/// 六条快捷键分两档：总开关与管理窗是常驻的——一个能把被关掉的阅读窗放回来，
-/// 一个能把不在任务栏的管理窗叫回来；翻页翻章四条只跟着阅读页的可见性走
-/// （见 <see cref="SetNavigationEnabled"/>），阅读页一藏就把按键还给系统。
+/// 七条快捷键分两档：总开关与管理窗是常驻的——一个能把被关掉的阅读窗放回来，
+/// 一个能把不在任务栏的管理窗叫回来；阅读页菜单与翻页翻章五条只跟着阅读页的可见性走
+/// （见 <see cref="SetReadingVisible"/>），阅读页一藏就把按键还给系统。
 /// </summary>
 internal sealed class HotkeyManager : IDisposable
 {
-    private static readonly HotkeyAction[] NavigationActions =
+    /// <summary>跟着阅读页可见性走的那几条。阅读页不在，它们也没有可作用的对象。</summary>
+    private static readonly HotkeyAction[] ReadingVisibleActions =
     [
+        HotkeyAction.Menu,
         HotkeyAction.PreviousPage,
         HotkeyAction.NextPage,
         HotkeyAction.PreviousChapter,
@@ -45,7 +50,15 @@ internal sealed class HotkeyManager : IDisposable
     private int _nextId = 1;
     private BehaviorConfig? _applied;
     private bool _suspended;
-    private bool _navigationEnabled;
+
+    /// <summary>阅读页是否可见。决定那一组按住的键现在装不装，也决定下一次 Apply 装不装。</summary>
+    private bool _readingVisible;
+
+    /// <summary>
+    /// 已经释放过。退出路径会在真正关机之前先摘一次全局热键（那段等待里没有输入还能作用到这个进程上），
+    /// 而 AppHost.Dispose 还会再摘一次，所以这里必须幂等。
+    /// </summary>
+    private bool _disposed;
 
     public HotkeyManager()
     {
@@ -69,21 +82,27 @@ internal sealed class HotkeyManager : IDisposable
     /// <summary>用一份行为配置重装所有快捷键。返回注册失败的键位描述。</summary>
     public IReadOnlyList<string> Apply(BehaviorConfig behavior)
     {
+        if (_disposed)
+        {
+            return Failures;
+        }
+
         UnregisterAll();
 
         var failures = new List<string>();
         Bind(HotkeyAction.MasterSwitch, behavior.MasterSwitchHotkey, failures);
         Bind(HotkeyAction.ManageWindow, behavior.ManageWindowHotkey, failures);
 
-        // 翻页翻章这四条只在阅读页显示着的时候拿在手上。这里必须照着当前可见性来，
-        // 不能一律注册再等下一次 SetNavigationEnabled 纠正：设置页每改一次快捷键就会
-        // 重新 Apply，而它之后不一定跟着一次可见性同步，结果是阅读页藏着的时候
-        // 方向键被全局吞掉。
-        var navigation = _navigationEnabled;
-        Bind(HotkeyAction.PreviousPage, behavior.PreviousPageHotkey, failures, navigation);
-        Bind(HotkeyAction.NextPage, behavior.NextPageHotkey, failures, navigation);
-        Bind(HotkeyAction.PreviousChapter, behavior.PreviousChapterHotkey, failures, navigation);
-        Bind(HotkeyAction.NextChapter, behavior.NextChapterHotkey, failures, navigation);
+        // 阅读页菜单与翻页翻章这五条只在阅读页显示着的时候拿在手上。这里必须照着当前
+        // 可见性来，不能一律注册再等下一次 SetReadingVisible 纠正：设置页每改一次快捷键
+        // 就会重新 Apply，而它之后不一定跟着一次可见性同步，结果是阅读页藏着的时候
+        // 这些键被全局吞掉。
+        var readingVisible = _readingVisible;
+        Bind(HotkeyAction.Menu, behavior.MenuHotkey, failures, readingVisible);
+        Bind(HotkeyAction.PreviousPage, behavior.PreviousPageHotkey, failures, readingVisible);
+        Bind(HotkeyAction.NextPage, behavior.NextPageHotkey, failures, readingVisible);
+        Bind(HotkeyAction.PreviousChapter, behavior.PreviousChapterHotkey, failures, readingVisible);
+        Bind(HotkeyAction.NextChapter, behavior.NextChapterHotkey, failures, readingVisible);
 
         _applied = behavior;
         Failures = failures;
@@ -91,13 +110,18 @@ internal sealed class HotkeyManager : IDisposable
     }
 
     /// <summary>
-    /// 翻页翻章那几个只在阅读窗可见的时候拿在手上——否则它们会在你根本没阅读的时候
-    /// 抢走系统里的按键。总开关与管理窗不在这里面：它们永远注册着。
+    /// 阅读页菜单与翻页翻章这几个只在阅读窗可见的时候拿在手上——否则它们会在你根本没阅读的
+    /// 时候抢走系统里的按键。总开关与管理窗不在这组里：它们永远注册着。
     /// </summary>
-    public void SetNavigationEnabled(bool enabled)
+    public void SetReadingVisible(bool enabled)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         // 记下来：之后任何一次 Apply（比如在设置页改了键位）都得照着它决定装不装。
-        _navigationEnabled = enabled;
+        _readingVisible = enabled;
 
         // 录入期间所有热键都被摘掉了，这时候不要按可见性把它们装回来。
         if (_suspended)
@@ -105,7 +129,7 @@ internal sealed class HotkeyManager : IDisposable
             return;
         }
 
-        foreach (var action in NavigationActions)
+        foreach (var action in ReadingVisibleActions)
         {
             if (!_ids.TryGetValue(action, out var id))
             {
@@ -133,6 +157,12 @@ internal sealed class HotkeyManager : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         UnregisterAll();
         _sink.RemoveHook(OnMessage);
         _sink.Dispose();
@@ -155,7 +185,7 @@ internal sealed class HotkeyManager : IDisposable
 
         if (!register)
         {
-            // 只占着 id，不真的注册：等阅读页显示出来时 SetNavigationEnabled 再装。
+            // 只占着 id，不真的注册：等阅读页显示出来时 SetReadingVisible 再装。
             return;
         }
 
@@ -174,6 +204,7 @@ internal sealed class HotkeyManager : IDisposable
         var text = action switch
         {
             HotkeyAction.ManageWindow => behavior.ManageWindowHotkey,
+            HotkeyAction.Menu => behavior.MenuHotkey,
             HotkeyAction.PreviousPage => behavior.PreviousPageHotkey,
             HotkeyAction.NextPage => behavior.NextPageHotkey,
             HotkeyAction.PreviousChapter => behavior.PreviousChapterHotkey,
@@ -192,6 +223,11 @@ internal sealed class HotkeyManager : IDisposable
     /// </summary>
     public bool RegisterCancelKey()
     {
+        if (_disposed)
+        {
+            return false;
+        }
+
         var failures = new List<string>();
         Bind(HotkeyAction.CancelPick, "Escape", failures);
         return failures.Count == 0;
@@ -200,6 +236,11 @@ internal sealed class HotkeyManager : IDisposable
     /// <summary>释放取色期间临时占用的 Esc。</summary>
     public void ReleaseCancelKey()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         if (!_ids.TryGetValue(HotkeyAction.CancelPick, out var id))
         {
             return;
@@ -225,12 +266,22 @@ internal sealed class HotkeyManager : IDisposable
     /// </summary>
     public void Suspend()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         _suspended = true;
         UnregisterAll();
     }
 
     public void Resume()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         _suspended = false;
         if (_applied is not null)
         {
@@ -247,6 +298,7 @@ internal sealed class HotkeyManager : IDisposable
     {
         HotkeyAction.MasterSwitch => "总开关",
         HotkeyAction.ManageWindow => "管理窗",
+        HotkeyAction.Menu => "菜单",
         HotkeyAction.PreviousPage => "上一页",
         HotkeyAction.NextPage => "下一页",
         HotkeyAction.PreviousChapter => "上一章",

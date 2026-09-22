@@ -12,7 +12,7 @@ using LightRead.Core.Rules;
 namespace LightRead.App.Views;
 
 /// <summary>
-/// 设置页：常规 / 外观 / 快捷键 / 目录规则 各一栏。
+/// 设置页：常规 / 外观 / 快捷键 / 目录规则 / 同步 各一栏。
 ///
 /// tab 条是手写的按钮条，不用 WPF 自带的 TabControl：它的选中态模板把背景写死成系统窗口色，
 /// 深色模式下会变成一块白，要压下去得整块换 ControlTemplate，代价大于收益。
@@ -54,6 +54,7 @@ internal sealed class SettingsView : Grid
     private readonly TextBox _marginTop = new();
     private readonly TextBox _marginRight = new();
     private readonly TextBox _marginBottom = new();
+    private readonly CheckBox _footerVisible = new();
     private readonly CheckBox _footerChapter = new();
     private readonly CheckBox _footerBook = new();
     private readonly ComboBox _footerProgress = new();
@@ -65,6 +66,18 @@ internal sealed class SettingsView : Grid
 
     private readonly Dictionary<HotkeyAction, HotkeyBox> _hotkeyBoxes = new();
     private readonly TextBox _fallbackChunkBox = new();
+    private readonly ComboBox _syncSummon = new();
+    private readonly ComboBox _syncHide = new();
+    private readonly ComboBox _syncPageTurn = new();
+    private readonly ComboBox _syncInterval = new();
+    private readonly ComboBox _syncExit = new();
+    private readonly CheckBox _syncThrottleSummon = new();
+    private readonly CheckBox _syncThrottleHide = new();
+    private readonly CheckBox _syncThrottlePageTurn = new();
+    private readonly CheckBox _syncThrottleInterval = new();
+    private readonly CheckBox _syncThrottleExit = new();
+    private readonly TextBox _syncIntervalSeconds = new();
+    private readonly TextBox _syncThrottleSeconds = new();
 
     private bool _suppress;
 
@@ -90,6 +103,7 @@ internal sealed class SettingsView : Grid
         _pages["快捷键"] = Wrap(BuildHotkeyPage());
 
         _pages["目录规则"] = Wrap(BuildTocRulePage());
+        _pages["同步"] = Wrap(BuildSyncPage());
         _suppress = false;
 
         var strip = new StackPanel { Orientation = Orientation.Horizontal };
@@ -167,14 +181,30 @@ internal sealed class SettingsView : Grid
         _footerMarginTop.Text = profile.FooterMargins.Top.ToString(CultureInfo.InvariantCulture);
         _footerMarginRight.Text = profile.FooterMargins.Right.ToString(CultureInfo.InvariantCulture);
         _footerMarginBottom.Text = profile.FooterMargins.Bottom.ToString(CultureInfo.InvariantCulture);
+        _footerVisible.IsChecked = profile.Footer.Show;
         _footerChapter.IsChecked = profile.Footer.ShowChapterProgress;
         _footerBook.IsChecked = profile.Footer.ShowBookProgress;
         _footerProgress.SelectedIndex = profile.Footer.ChapterProgressAsPercent ? 0 : 1;
         _fallbackChunkBox.Text = _host.Behavior.FallbackChunkChars.ToString(CultureInfo.InvariantCulture);
 
+        var sync = _host.Behavior.Sync;
+        SelectSyncAction(_syncSummon, sync.OnSummon);
+        SelectSyncAction(_syncHide, sync.OnHide);
+        SelectSyncAction(_syncPageTurn, sync.OnPageTurn);
+        SelectSyncAction(_syncInterval, sync.OnInterval);
+        SelectSyncAction(_syncExit, sync.OnExit);
+        _syncThrottleSummon.IsChecked = sync.ThrottleOnSummon;
+        _syncThrottleHide.IsChecked = sync.ThrottleOnHide;
+        _syncThrottlePageTurn.IsChecked = sync.ThrottleOnPageTurn;
+        _syncThrottleInterval.IsChecked = sync.ThrottleOnInterval;
+        _syncThrottleExit.IsChecked = sync.ThrottleOnExit;
+        _syncIntervalSeconds.Text = sync.IntervalSeconds.ToString(CultureInfo.InvariantCulture);
+        _syncThrottleSeconds.Text = sync.ThrottleSeconds.ToString(CultureInfo.InvariantCulture);
+
 
         _hotkeyBoxes[HotkeyAction.MasterSwitch].Gesture = _host.Behavior.MasterSwitchHotkey;
         _hotkeyBoxes[HotkeyAction.ManageWindow].Gesture = _host.Behavior.ManageWindowHotkey;
+        _hotkeyBoxes[HotkeyAction.Menu].Gesture = _host.Behavior.MenuHotkey;
         _hotkeyBoxes[HotkeyAction.PreviousPage].Gesture = _host.Behavior.PreviousPageHotkey;
         _hotkeyBoxes[HotkeyAction.NextPage].Gesture = _host.Behavior.NextPageHotkey;
         _hotkeyBoxes[HotkeyAction.PreviousChapter].Gesture = _host.Behavior.PreviousChapterHotkey;
@@ -373,6 +403,133 @@ internal sealed class SettingsView : Grid
         return page;
     }
 
+    // ---- 同步 ----
+
+    /// <summary>
+    /// 同步页：五个时机的动作与节流设置，以及两个时间间隔。
+    /// </summary>
+    private StackPanel BuildSyncPage()
+    {
+        var page = Page();
+
+        var timings = Group("同步时机");
+        timings.Children.Add(Hint("每次自动同步至多产生一个请求：连续触发由节流窗与「上次请求未返回」两处过滤。"));
+
+        timings.Children.Add(ActionRow("唤出阅读页", _syncSummon, _syncThrottleSummon,
+            () => _host.Behavior.Sync.OnSummon,
+            value => MutateSync(s => s with { OnSummon = value }),
+            value => MutateSync(s => s with { ThrottleOnSummon = value })));
+        timings.Children.Add(ActionRow("隐藏阅读页", _syncHide, _syncThrottleHide,
+            () => _host.Behavior.Sync.OnHide,
+            value => MutateSync(s => s with { OnHide = value }),
+            value => MutateSync(s => s with { ThrottleOnHide = value })));
+        timings.Children.Add(ActionRow("翻页", _syncPageTurn, _syncThrottlePageTurn,
+            () => _host.Behavior.Sync.OnPageTurn,
+            value => MutateSync(s => s with { OnPageTurn = value }),
+            value => MutateSync(s => s with { ThrottleOnPageTurn = value })));
+        timings.Children.Add(ActionRow("固定间隔", _syncInterval, _syncThrottleInterval,
+            () => _host.Behavior.Sync.OnInterval,
+            value => MutateSync(s => s with { OnInterval = value }),
+            value => MutateSync(s => s with { ThrottleOnInterval = value })));
+
+        timings.Children.Add(ActionRow("退出程序", _syncExit, _syncThrottleExit,
+            () => _host.Behavior.Sync.OnExit,
+            value => MutateSync(s => s with { OnExit = value }),
+            value => MutateSync(s => s with { ThrottleOnExit = value })));
+
+        timings.Children.Add(new Border { Height = 8 });
+        timings.Children.Add(Hint("强制上传：将本机位置发送到服务端，以本机覆盖服务端。"));
+        timings.Children.Add(Hint("强制拉取：跳转到服务端记录的位置，覆盖本机位置；需先读取服务端书架，开销高于上传。"));
+        timings.Children.Add(Hint("比较时间：采用两端中写入较晚的一份，即服务端较新时拉取、否则上传；判据与打开书籍时相同。"));
+        timings.Children.Add(Hint("不操作：该时机不同步，位置仅写入本机。"));
+        timings.Children.Add(Hint("「退出程序」：退出程序时，先隐藏窗口，在后台完成指定同步操作后（最多等待10秒），才退出程序。"));
+        timings.Children.Add(Hint("「更换服务端地址」：更换服务端地址时，与旧地址比较一次进度时间（若旧地址已无法连接，则丢失进度），同时从新地址拉取进度。换完地址一律退回书架：会话放掉、阅读窗收起，等你在书架上重新挑一本（手里那本是本地书则不受影响）。"));
+        timings.Children.Add(Hint("换地址之后总会探活一次——它只说明服务端好不好，与进度往哪边走无关。"));
+        page.Children.Add(Card(timings));
+
+        var cadence = Group("时间间隔");
+        cadence.Children.Add(NumberRow("固定间隔（秒）", _syncIntervalSeconds,
+            1, SyncSettings.MaxSeconds,
+            value => MutateSync(s => s with { IntervalSeconds = (int)value })));
+        cadence.Children.Add(Hint("周期性检查一次位置，决定服务端进度最多滞后多久：被节流窗跳过的位置由它补发。"));
+
+        cadence.Children.Add(NumberRow("节流窗（秒）", _syncThrottleSeconds,
+            0, SyncSettings.MaxSeconds,
+            value => MutateSync(s => s with { ThrottleSeconds = (int)value })));
+        cadence.Children.Add(Hint("两次自动同步之间的最小间隔，0 表示不节流；只作用于上方开启「受节流」的时机。"));
+        cadence.Children.Add(Hint("在翻页或固定间隔上选择拉取或比较时间，阅读位置会随服务端位置移动。"));
+        page.Children.Add(Card(cadence));
+
+        return page;
+    }
+
+    /// <summary>动作下拉框的选项。取值与 <see cref="SyncAction"/> 一一对应。</summary>
+    private static readonly (SyncAction Action, string Label)[] SyncActions =
+    [
+        (SyncAction.None, "不操作"),
+        (SyncAction.Push, "强制上传"),
+        (SyncAction.Pull, "强制拉取"),
+        (SyncAction.Compare, "比较时间"),
+    ];
+
+    /// <summary>节流开关上的文字。</summary>
+    private const string ThrottleLabel = "受节流";
+
+    private static void SelectSyncAction(ComboBox combo, SyncAction action)
+    {
+        var index = Array.FindIndex(SyncActions, entry => entry.Action == action);
+        combo.SelectedIndex = index < 0 ? 0 : index;
+    }
+
+    private void MutateSync(Func<SyncSettings, SyncSettings> change) =>
+        _host.UpdateBehavior(_host.Behavior with { Sync = change(_host.Behavior.Sync) });
+
+    /// <summary>一行同步设置：标签、动作下拉框、是否受节流窗约束。</summary>
+    private UIElement ActionRow(
+        string label,
+        ComboBox combo,
+        CheckBox throttle,
+        Func<SyncAction> readAction,
+        Action<SyncAction> applyAction,
+        Action<bool> applyThrottle,
+        double labelWidth = LabelWidth)
+    {
+        combo.Width = 140;
+        combo.ItemsSource = SyncActions.Select(entry => entry.Label).ToList();
+        SelectSyncAction(combo, readAction());
+
+        throttle.Content = ThrottleLabel;
+        throttle.VerticalAlignment = VerticalAlignment.Center;
+        throttle.Margin = new Thickness(12, 0, 0, 0);
+
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (!_suppress && combo.SelectedIndex >= 0)
+            {
+                applyAction(SyncActions[combo.SelectedIndex].Action);
+            }
+        };
+
+        throttle.Checked += (_, _) =>
+        {
+            if (!_suppress)
+            {
+                applyThrottle(true);
+            }
+        };
+        throttle.Unchecked += (_, _) =>
+        {
+            if (!_suppress)
+            {
+                applyThrottle(false);
+            }
+        };
+        var row = Row(label, labelWidth);
+        row.Children.Add(combo);
+        row.Children.Add(throttle);
+        return row;
+    }
+
     // ---- 外观 ----
 
     private StackPanel BuildAppearancePage()
@@ -525,6 +682,9 @@ internal sealed class SettingsView : Grid
         page.Children.Add(Card(typography));
 
         var footer = Group("页脚");
+        footer.Children.Add(CheckRow("显示页脚", _footerVisible,
+            () => _host.Profile.Footer.Show,
+            value => MutateProfile(p => p with { Footer = p.Footer with { Show = value } }, false)));
         footer.Children.Add(CheckRow("显示本章进度", _footerChapter,
             () => _host.Profile.Footer.ShowChapterProgress,
             value => MutateProfile(p => p with { Footer = p.Footer with { ShowChapterProgress = value } }, false)));
@@ -555,7 +715,7 @@ internal sealed class SettingsView : Grid
             value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Right = value } }, false)));
         footer.Children.Add(NumberRow("下边距", _footerMarginBottom, 0, 120,
             value => MutateProfile(p => p with { FooterMargins = p.FooterMargins with { Bottom = value } }, false)));
-        footer.Children.Add(Hint("页脚常显于阅读页底部。上边距是它与正文之间的距离，下边距是它与窗口下沿之间的距离；与正文的下边距会叠加。"));
+        footer.Children.Add(Hint("页脚常显于阅读页底部；整行可关。上边距是它与正文之间的距离，下边距是它与窗口下沿之间的距离；与正文的下边距会叠加。"));
         page.Children.Add(Card(footer));
 
         return page;
@@ -598,6 +758,7 @@ internal sealed class SettingsView : Grid
 
         group.Children.Add(HotkeyRow(HotkeyAction.MasterSwitch, value => _host.Behavior with { MasterSwitchHotkey = value }));
         group.Children.Add(HotkeyRow(HotkeyAction.ManageWindow, value => _host.Behavior with { ManageWindowHotkey = value }));
+        group.Children.Add(HotkeyRow(HotkeyAction.Menu, value => _host.Behavior with { MenuHotkey = value }));
         group.Children.Add(HotkeyRow(HotkeyAction.PreviousPage, value => _host.Behavior with { PreviousPageHotkey = value }));
         group.Children.Add(HotkeyRow(HotkeyAction.NextPage, value => _host.Behavior with { NextPageHotkey = value }));
         group.Children.Add(HotkeyRow(HotkeyAction.PreviousChapter, value => _host.Behavior with { PreviousChapterHotkey = value }));
@@ -605,7 +766,7 @@ internal sealed class SettingsView : Grid
 
         group.Children.Add(Hint("点击后按下要用的键，Esc 取消。录入期间全局快捷键暂停响应。"));
         // 「管理窗」和翻页那几个不是一类：它跟总开关一样随时注册着。
-        group.Children.Add(Hint("总开关与管理窗常驻，不看阅读页在不在：「管理窗」不在任务栏，被盖住或最小化了就靠它找回；总开关关闭时，其余快捷键全部失效。翻页翻章只在阅读页显示着的时候才占按键，阅读页一藏就把按键还给系统，所以默认给的是裸方向键。"));
+        group.Children.Add(Hint("总开关与管理窗常驻，不看阅读页在不在：「管理窗」不在任务栏，被盖住或最小化了就靠它找回；总开关关闭时，其余快捷键全部失效。阅读页菜单与翻页翻章只在阅读页显示着的时候才占按键，阅读页一藏就把按键还给系统，所以默认给的都是裸键。"));
         _hotkeyStatus.Foreground = _warning;
         _hotkeyStatus.TextWrapping = TextWrapping.Wrap;
         group.Children.Add(_hotkeyStatus);
@@ -695,14 +856,14 @@ internal sealed class SettingsView : Grid
         Margin = new Thickness(16, 0, 0, 0),
     };
 
-    private StackPanel Row(string label)
+    private StackPanel Row(string label, double labelWidth = LabelWidth)
     {
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Margin = new Thickness(0, 0, 0, 4),
         };
-        row.Children.Add(Label(label));
+        row.Children.Add(Label(label, labelWidth));
         return row;
     }
 

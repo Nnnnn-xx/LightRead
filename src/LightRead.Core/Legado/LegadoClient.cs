@@ -107,7 +107,8 @@ public sealed partial class LegadoClient : ILegadoClient
             durChapterTime = progress.DurChapterTime,
             durChapterTitle = progress.DurChapterTitle,
         }, ProgressJsonOptions);
-        // ConfigureAwait(false)：退出时要在界面线程上有界地等这次回传（见 AppHost.FlushProgressAndWait），这条链不能回到界面线程。
+        // ConfigureAwait(false)：关机路径上的保险（AppHost.FlushProgressAndWait）会在界面线程上有界地等这次回传，
+        // 这条链因此不能回到界面线程。
         var outcome = await SendAsync(
             SaveProgressPath,
             () => new HttpRequestMessage(HttpMethod.Post, SaveProgressPath)

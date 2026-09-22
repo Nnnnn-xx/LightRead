@@ -4,9 +4,12 @@ using LightRead.Core.Library;
 
 namespace LightRead.Core.Config;
 
-/// <summary>页脚显示内容。</summary>
+/// <summary>页脚：是否显示，以及显示哪些内容。</summary>
 public sealed record FooterOptions
 {
+    /// <summary>是否显示页脚。关掉之后正文区一直用到窗口下沿。</summary>
+    public bool Show { get; init; } = true;
+
     public bool ShowChapterProgress { get; init; } = true;
 
     /// <summary>本章进度按百分比显示；关掉就按页码显示（"3/12"）。</summary>
@@ -102,11 +105,86 @@ public enum ManageThemeMode
     Dark,
 }
 
+/// <summary>
+/// 一个同步时机上执行的动作。五个时机各配置一个，见 <see cref="SyncSettings"/>。
+/// </summary>
+public enum SyncAction
+{
+    /// <summary>不同步。位置仅写入本机。</summary>
+    None,
+
+    /// <summary>上传：以本机位置覆盖服务端。唯一不读取服务端的动作。</summary>
+    Push,
+
+    /// <summary>拉取：跳转到服务端记录的位置，覆盖本机位置。</summary>
+    Pull,
+
+    /// <summary>
+    /// 比较时间：采用两端中写入较晚的一份，即服务端较新时拉取，否则上传。
+    /// 判据与打开书籍时相同（见 <see cref="LightRead.Core.Progress.ReadingPositionRestore"/>）。
+    /// </summary>
+    Compare,
+}
+
+/// <summary>
+/// 自动同步配置：五个时机分别执行什么动作、是否受节流窗约束，以及固定间隔与节流窗的长度。
+/// 全局唯一，不随外观方案变化。
+/// </summary>
+public sealed record SyncSettings
+{
+    /// <summary>唤出阅读页。</summary>
+    public SyncAction OnSummon { get; init; } = SyncAction.Compare;
+
+    /// <summary>隐藏阅读页。与唤出同一方向：两端取较晚的一份。</summary>
+    public SyncAction OnHide { get; init; } = SyncAction.Compare;
+
+    /// <summary>翻页，含翻章与跳章。</summary>
+    public SyncAction OnPageTurn { get; init; } = SyncAction.Push;
+
+    /// <summary>固定间隔到点。</summary>
+    public SyncAction OnInterval { get; init; } = SyncAction.Push;
+
+    /// <summary>
+    /// 退出程序。退出前执行一次，并等它落地之后才关（上限由界面层给出），四种动作与其余时机一致。
+    /// <b>换服务端地址不读这一档</b>：那一刻的方向是固定的，不由配置决定。
+    /// </summary>
+    public SyncAction OnExit { get; init; } = SyncAction.Push;
+
+    /// <summary>各时机是否受节流窗约束。固定间隔本身即周期，默认不受约束。</summary>
+    public bool ThrottleOnSummon { get; init; } = true;
+
+    public bool ThrottleOnHide { get; init; } = true;
+
+    public bool ThrottleOnPageTurn { get; init; } = true;
+
+    public bool ThrottleOnInterval { get; init; }
+
+    /// <summary>退出与更换地址是一次性动作，默认不受节流窗约束。</summary>
+    public bool ThrottleOnExit { get; init; }
+
+    /// <summary>固定间隔的周期（秒）。决定服务端进度最多滞后多久。</summary>
+    public int IntervalSeconds { get; init; } = 15;
+
+    /// <summary>节流窗（秒）：两次自动同步之间的最小间隔，0 表示不节流。</summary>
+    public int ThrottleSeconds { get; init; } = 15;
+
+    /// <summary>间隔上限。下限见两个夹取方法：固定间隔不可为 0，节流可为 0。</summary>
+    public const int MaxSeconds = 3600;
+
+    public static int ClampInterval(int seconds) => Math.Clamp(seconds, 1, MaxSeconds);
+
+    public static int ClampThrottle(int seconds) => Math.Clamp(seconds, 0, MaxSeconds);
+
+}
+
 /// <summary>全局唯一一份的行为配置。</summary>
 public sealed record BehaviorConfig
 {
     /// <summary>默认留空：地址是装这台机器的人自己填的，不该由程序替他决定。</summary>
     public string ServerAddress { get; init; } = string.Empty;
+
+    /// <summary>自动同步：五个时机、动作与两个时间间隔。</summary>
+    public SyncSettings Sync { get; init; } = new();
 
     public string MasterSwitchHotkey { get; init; } = "Alt+H";
 
@@ -116,6 +194,11 @@ public sealed record BehaviorConfig
     /// 总开关关闭时它同样失效。
     /// </summary>
     public string ManageWindowHotkey { get; init; } = "Alt+M";
+
+    /// <summary>
+    /// 阅读页菜单。与翻页翻章同档：只在阅读页显示着的时候注册，阅读页一藏就把按键还给系统。
+    /// </summary>
+    public string MenuHotkey { get; init; } = "M";
 
     /// <summary>
     /// 翻页与翻章。这四条只在阅读页显示着的时候才注册，所以裸方向键是安全的——
