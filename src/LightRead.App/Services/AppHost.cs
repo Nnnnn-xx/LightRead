@@ -75,7 +75,7 @@ internal sealed class AppHost : IDisposable
     /// <summary>
     /// 服务端那一份是哪本书的哪个位置。两个来路：本机成功发送过去的，或刚从服务端采纳过来的
     /// （采纳那一路见 <see cref="PersistAnchor"/> 的 originTime 参数）。两条路都意味着服务端
-    /// 已经持有这个位置，所以固定间隔据此判断是否有变动，退出时的兜底回传也据此免掉一次同值重写。
+    /// 已经持有这个位置，所以退出时的兜底回传据此免掉一次同值重写。
     /// </summary>
     private (string BookUrl, ReadingAnchor Anchor)? _serverPosition;
 
@@ -95,11 +95,6 @@ internal sealed class AppHost : IDisposable
     /// 那一刻等的就是它——否则「先完成同步再关」在那条路上落空。
     /// </summary>
     private Task? _syncInFlightTask;
-
-    /// <summary>
-    /// 固定间隔定时器：周期取自 <see cref="SyncSettings.IntervalSeconds"/>，到点执行该时机配置的动作。
-    /// </summary>
-    private readonly System.Windows.Threading.DispatcherTimer _progressTimer = new();
 
     private Func<Task>? _lastFailedAction;
 
@@ -125,11 +120,8 @@ internal sealed class AppHost : IDisposable
         _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
-        // 五个同步时机（唤起、隐藏、翻页、固定间隔、退出）的动作由 SyncSettings 配置，
+        // 四个同步时机（唤起、隐藏、翻页、退出）的动作由 SyncSettings 配置，
         // 统一经 RequestSync 过滤（单飞与节流）。
-        _progressTimer.Tick += (_, _) => RequestSync(SyncTrigger.Interval);
-        ApplySyncCadence();
-        _progressTimer.Start();
     }
 
     public AppConfig Config => _config;
@@ -372,17 +364,6 @@ internal sealed class AppHost : IDisposable
     {
         _config = _config.WithBehavior(behavior);
         Persist();
-        ApplySyncCadence();
-    }
-
-    /// <summary>固定间隔是配置项，修改后立即生效；越界值在此夹回（配置文件可手工编辑）。</summary>
-    private void ApplySyncCadence()
-    {
-        var interval = TimeSpan.FromSeconds(SyncSettings.ClampInterval(_config.Behavior.Sync.IntervalSeconds));
-        if (_progressTimer.Interval != interval)
-        {
-            _progressTimer.Interval = interval;
-        }
     }
 
     public void UpdateProfile(AppearanceProfile profile)
@@ -1568,7 +1549,7 @@ internal sealed class AppHost : IDisposable
         }
     }
 
-    /// <summary>只更新「上次读的是哪本」。值未变化时不写入：固定间隔会周期性地到达此处。</summary>
+    /// <summary>只更新「上次读的是哪本」。值未变化时不写入。</summary>
     private void PersistLastBook(string bookUrl)
     {
         if (_progress.LastBookUrl == bookUrl)
@@ -1646,12 +1627,12 @@ internal sealed class AppHost : IDisposable
         // 此时 SynchronizationContext 未必属于界面线程，而后续流程要访问会话与阅读页。
         // Unwrap 拿到的是「里面那次同步真的结束」——退出那一档等的是它。
         // 也留一份在字段上：单飞挡下退出那次新请求时，退出等的是仍然在飞的这一份。
-        var task = dispatcher.InvokeAsync(() => RunSyncAsync(trigger, action)).Task.Unwrap();
+        var task = dispatcher.InvokeAsync(() => RunSyncAsync(action)).Task.Unwrap();
         _syncInFlightTask = task;
         return task;
     }
 
-    /// <summary>按配置同步一次，不等结果。窗口显隐、翻页、固定间隔都走这里。</summary>
+    /// <summary>按配置同步一次，不等结果。窗口显隐与翻页都走这里。</summary>
     private void RequestSync(SyncTrigger trigger) => _ = StartSync(trigger);
 
     /// <summary>
@@ -1660,7 +1641,7 @@ internal sealed class AppHost : IDisposable
     ///
     /// 本路径不产生界面提示：结果只反映在徽章与页脚的服务端状态上。
     /// </summary>
-    private async Task RunSyncAsync(SyncTrigger trigger, SyncAction action)
+    private async Task RunSyncAsync(SyncAction action)
     {
         // 单飞标记由 RequestSync 置位，此处仅负责复位。
         try
@@ -1672,21 +1653,6 @@ internal sealed class AppHost : IDisposable
 
             if (action == SyncAction.Push)
             {
-                // 固定间隔会周期性触发，因此额外判断位置是否与上次发送的一致。
-                if (trigger == SyncTrigger.Interval)
-                {
-                    if (_serverPosition is { } known &&
-                        known.BookUrl == book.BookUrl &&
-                        known.Anchor == _session.Anchor)
-                    {
-                        return;
-                    }
-
-                    // 本路径不经过翻页与隐藏，位置及其时间戳需在此落盘：
-                    // 上传使用的时间戳取自本机记录（见 WriteProgressAsync）。
-                    PersistAnchor();
-                }
-
                 await FlushProgressAsync();
                 return;
             }
@@ -1900,7 +1866,7 @@ internal sealed class AppHost : IDisposable
     /// <summary>
     /// 「拉取进度」：问服务端这本书读到哪了，直接落到那儿。
     ///
-    /// <b>不比较时间</b>——「取较晚的一份」只用于自动同步的几个时机（打开书、固定间隔、隐藏窗口、退出）；
+    /// <b>不比较时间</b>——「取较晚的一份」只用于自动同步的几个时机（打开书、隐藏窗口、退出）；
     /// 手动两颗按钮是互相对称的强制单向：拉取用服务端的覆盖本机，上传用本机的覆盖服务端。
     /// 不这样，本机刚翻过页、时间戳更新，拉取就成了空动作：本机更晚时只报一句「保留这一章
     /// 不动」，同一章内更是直接说「与当前一致」——服务端在这一章里的偏移根本不生效。
@@ -2035,7 +2001,7 @@ internal sealed class AppHost : IDisposable
 
         // 正文没到手就没法换算：直接发原始下标，等于把本项目的下标空间当成服务端那个用，
         // 带图章节里这个数会偏掉「排在它前面的那些图片的长度」——实测一章能偏十万字符，比不发更糟。
-        // 不发送也不会丢失：翻页、固定间隔、隐藏窗口、退出时都会重试。
+        // 不发送也不会丢失：翻页、隐藏窗口、退出时都会重试。
         if (rawChapterText is null)
         {
             return "这一章的正文还没读进来，位置没有回传";
@@ -2440,7 +2406,6 @@ internal sealed class AppHost : IDisposable
         // Dispose 里还会各摘一次，两者都是幂等的。
         _mouse?.Dispose();
         _hotkeys?.Dispose();
-        _progressTimer.Stop();
 
         PersistAnchor();
 
@@ -2453,7 +2418,6 @@ internal sealed class AppHost : IDisposable
 
     public void Dispose()
     {
-        _progressTimer.Stop();
         _mouse?.Dispose();
         _hotkeys?.Dispose();
         _http.Dispose();

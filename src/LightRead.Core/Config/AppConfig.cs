@@ -127,7 +127,7 @@ public enum SyncAction
 }
 
 /// <summary>
-/// 一个自动同步的触发时机，与设置页「同步」一栏的五项一一对应。
+/// 一个自动同步的触发时机，与设置页「同步」一栏的四项一一对应。
 ///
 /// 它放在 Core 而不是界面层：哪个时机读哪两项配置，是这份配置自身的知识，
 /// 写在 <see cref="SyncSettings.For"/> 一处，并可由单元测试逐项断言。
@@ -143,15 +143,12 @@ public enum SyncTrigger
     /// <summary>翻页，含翻章与跳章。</summary>
     PageTurn,
 
-    /// <summary>固定间隔到点。</summary>
-    Interval,
-
     /// <summary>退出程序。换服务端地址不在此列：那一刻的方向是固定的。</summary>
     Exit,
 }
 
 /// <summary>
-/// 自动同步配置：五个时机分别执行什么动作、是否受节流窗约束，以及固定间隔与节流窗的长度。
+/// 自动同步配置：四个时机分别执行什么动作、是否受节流窗约束，以及节流窗的长度。
 /// 全局唯一，不随外观方案变化。
 /// </summary>
 public sealed record SyncSettings
@@ -165,46 +162,39 @@ public sealed record SyncSettings
     /// <summary>翻页，含翻章与跳章。</summary>
     public SyncAction OnPageTurn { get; init; } = SyncAction.Push;
 
-    /// <summary>固定间隔到点。</summary>
-    public SyncAction OnInterval { get; init; } = SyncAction.Push;
-
     /// <summary>
     /// 退出程序。退出前执行一次，并等它落地之后才关（上限由界面层给出），四种动作与其余时机一致。
     /// <b>换服务端地址不读这一档</b>：那一刻的方向是固定的，不由配置决定。
     /// </summary>
     public SyncAction OnExit { get; init; } = SyncAction.Push;
 
-    /// <summary>各时机是否受节流窗约束。固定间隔本身即周期，默认不受约束。</summary>
-    public bool ThrottleOnSummon { get; init; } = true;
+    /// <summary>
+    /// 各时机是否受节流窗约束。默认只约束翻页：它会连按，是最容易连着发请求的一档；
+    /// 会话的两个边界（唤出、隐藏）与退出都由人的一次动作触发，不连续。
+    /// </summary>
+    public bool ThrottleOnSummon { get; init; }
 
-    public bool ThrottleOnHide { get; init; } = true;
+    public bool ThrottleOnHide { get; init; }
 
     public bool ThrottleOnPageTurn { get; init; } = true;
-
-    public bool ThrottleOnInterval { get; init; }
 
     /// <summary>退出与更换地址是一次性动作，默认不受节流窗约束。</summary>
     public bool ThrottleOnExit { get; init; }
 
-    /// <summary>固定间隔的周期（秒）。决定服务端进度最多滞后多久。</summary>
-    public int IntervalSeconds { get; init; } = 15;
-
     /// <summary>节流窗（秒）：两次自动同步之间的最小间隔，0 表示不节流。</summary>
     public int ThrottleSeconds { get; init; } = 15;
 
-    /// <summary>间隔上限。下限见两个夹取方法：固定间隔不可为 0，节流可为 0。</summary>
+    /// <summary>时间上限。下限见夹取方法：节流可为 0，表示不节流。</summary>
     public const int MaxSeconds = 3600;
-
-    public static int ClampInterval(int seconds) => Math.Clamp(seconds, 1, MaxSeconds);
 
     public static int ClampThrottle(int seconds) => Math.Clamp(seconds, 0, MaxSeconds);
 
     /// <summary>
     /// 这个时机执行什么动作、是否受节流窗约束。
     ///
-    /// 五个时机与十项配置的对应关系仅此一处：两栏配置成对读出，分开写成两张 switch
+    /// 四个时机与八项配置的对应关系仅此一处：两栏配置成对读出，分开写成两张 switch
     /// 就多一次写串的机会，而这里能由测试逐项断言（见 SyncSettingsTests）。
-    /// 五个成员逐一写出（不靠 `_` 兜底），因此新增一个时机时这里必然出现在改动里；
+    /// 四个成员逐一写出（不靠 `_` 兜底），因此新增一个时机时这里必然出现在改动里；
     /// `_` 只接枚举被强转出来的界外值，接到「退出」那一档。
     /// </summary>
     public (SyncAction Action, bool Throttled) For(SyncTrigger trigger) => trigger switch
@@ -212,7 +202,6 @@ public sealed record SyncSettings
         SyncTrigger.Summoned => (OnSummon, ThrottleOnSummon),
         SyncTrigger.Hidden => (OnHide, ThrottleOnHide),
         SyncTrigger.PageTurn => (OnPageTurn, ThrottleOnPageTurn),
-        SyncTrigger.Interval => (OnInterval, ThrottleOnInterval),
         SyncTrigger.Exit => (OnExit, ThrottleOnExit),
         _ => (OnExit, ThrottleOnExit),
     };
@@ -224,7 +213,7 @@ public sealed record BehaviorConfig
     /// <summary>默认留空：地址是装这台机器的人自己填的，不该由程序替他决定。</summary>
     public string ServerAddress { get; init; } = string.Empty;
 
-    /// <summary>自动同步：五个时机、动作与两个时间间隔。</summary>
+    /// <summary>自动同步：四个时机、动作与节流窗。</summary>
     public SyncSettings Sync { get; init; } = new();
 
     public string MasterSwitchHotkey { get; init; } = "Alt+H";

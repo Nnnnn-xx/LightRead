@@ -69,14 +69,11 @@ internal sealed class SettingsView : Grid
     private readonly ComboBox _syncSummon = new();
     private readonly ComboBox _syncHide = new();
     private readonly ComboBox _syncPageTurn = new();
-    private readonly ComboBox _syncInterval = new();
     private readonly ComboBox _syncExit = new();
     private readonly CheckBox _syncThrottleSummon = new();
     private readonly CheckBox _syncThrottleHide = new();
     private readonly CheckBox _syncThrottlePageTurn = new();
-    private readonly CheckBox _syncThrottleInterval = new();
     private readonly CheckBox _syncThrottleExit = new();
-    private readonly TextBox _syncIntervalSeconds = new();
     private readonly TextBox _syncThrottleSeconds = new();
 
     private bool _suppress;
@@ -191,14 +188,11 @@ internal sealed class SettingsView : Grid
         SelectSyncAction(_syncSummon, sync.OnSummon);
         SelectSyncAction(_syncHide, sync.OnHide);
         SelectSyncAction(_syncPageTurn, sync.OnPageTurn);
-        SelectSyncAction(_syncInterval, sync.OnInterval);
         SelectSyncAction(_syncExit, sync.OnExit);
         _syncThrottleSummon.IsChecked = sync.ThrottleOnSummon;
         _syncThrottleHide.IsChecked = sync.ThrottleOnHide;
         _syncThrottlePageTurn.IsChecked = sync.ThrottleOnPageTurn;
-        _syncThrottleInterval.IsChecked = sync.ThrottleOnInterval;
         _syncThrottleExit.IsChecked = sync.ThrottleOnExit;
-        _syncIntervalSeconds.Text = sync.IntervalSeconds.ToString(CultureInfo.InvariantCulture);
         _syncThrottleSeconds.Text = sync.ThrottleSeconds.ToString(CultureInfo.InvariantCulture);
 
 
@@ -413,8 +407,6 @@ internal sealed class SettingsView : Grid
         var page = Page();
 
         var timings = Group("同步时机");
-        timings.Children.Add(Hint("每次自动同步至多产生一个请求：连续触发由节流窗与「上次请求未返回」两处过滤。"));
-
         timings.Children.Add(ActionRow("唤出阅读页", _syncSummon, _syncThrottleSummon,
             () => _host.Behavior.Sync.OnSummon,
             value => MutateSync(s => s with { OnSummon = value }),
@@ -427,10 +419,6 @@ internal sealed class SettingsView : Grid
             () => _host.Behavior.Sync.OnPageTurn,
             value => MutateSync(s => s with { OnPageTurn = value }),
             value => MutateSync(s => s with { ThrottleOnPageTurn = value })));
-        timings.Children.Add(ActionRow("固定间隔", _syncInterval, _syncThrottleInterval,
-            () => _host.Behavior.Sync.OnInterval,
-            value => MutateSync(s => s with { OnInterval = value }),
-            value => MutateSync(s => s with { ThrottleOnInterval = value })));
 
         timings.Children.Add(ActionRow("退出程序", _syncExit, _syncThrottleExit,
             () => _host.Behavior.Sync.OnExit,
@@ -447,17 +435,13 @@ internal sealed class SettingsView : Grid
         timings.Children.Add(Hint("换地址之后总会探活一次——它只说明服务端好不好，与进度往哪边走无关。"));
         page.Children.Add(Card(timings));
 
-        var cadence = Group("时间间隔");
-        cadence.Children.Add(NumberRow("固定间隔（秒）", _syncIntervalSeconds,
-            1, SyncSettings.MaxSeconds,
-            value => MutateSync(s => s with { IntervalSeconds = (int)value })));
-        cadence.Children.Add(Hint("周期性检查一次位置，决定服务端进度最多滞后多久：被节流窗跳过的位置由它补发。"));
+        var cadence = Group("节流");
 
         cadence.Children.Add(NumberRow("节流窗（秒）", _syncThrottleSeconds,
             0, SyncSettings.MaxSeconds,
             value => MutateSync(s => s with { ThrottleSeconds = (int)value })));
-        cadence.Children.Add(Hint("两次自动同步之间的最小间隔，0 表示不节流；只作用于上方开启「受节流」的时机。"));
-        cadence.Children.Add(Hint("在翻页或固定间隔上选择拉取或比较时间，阅读位置会随服务端位置移动。"));
+        cadence.Children.Add(Hint("两次自动同步之间的最小间隔，0 表示不节流；只作用于上方开启「受节流」的时机。被跳过的触发不补发，要等下一次时机。"));
+        cadence.Children.Add(Hint("在翻页上选择拉取或比较时间，阅读位置会随服务端位置移动。"));
         page.Children.Add(Card(cadence));
 
         return page;

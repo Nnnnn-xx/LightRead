@@ -5,7 +5,7 @@ namespace LightRead.Core.Tests;
 
 /// <summary>
 /// 同步配置的三条约定：出厂值与改动前的行为一致（否则升级即等于改变所有人的同步方向）；
-/// 两个间隔的越界值夹回可用范围（config.json 可手工编辑）；配置能原样存入 config.json 并读回。
+/// 节流窗的越界值夹回可用范围（config.json 可手工编辑）；配置能原样存入 config.json 并读回。
 /// </summary>
 public sealed class SyncSettingsTests : IDisposable
 {
@@ -34,42 +34,37 @@ public sealed class SyncSettingsTests : IDisposable
         var sync = new SyncSettings();
 
         // 会话的两个边界（唤出、隐藏）都取较晚的一份：在哪台设备上继续读，由时间戳决定。
-        // 其余三项为上传：翻页与固定间隔是本机走到了新位置，退出只补最后那一次。
+        // 其余两项为上传：翻页是本机走到了新位置，退出只补最后那一次。
         Assert.Equal(SyncAction.Compare, sync.OnSummon);
         Assert.Equal(SyncAction.Compare, sync.OnHide);
         Assert.Equal(SyncAction.Push, sync.OnPageTurn);
-        Assert.Equal(SyncAction.Push, sync.OnInterval);
         Assert.Equal(SyncAction.Push, sync.OnExit);
 
-        // 节流只作用于会连续触发的时机；固定间隔本身即周期，退出与换地址是一次性动作。
-        Assert.True(sync.ThrottleOnSummon);
-        Assert.True(sync.ThrottleOnHide);
+        // 节流默认只作用于翻页：它会连按；会话的两个边界与退出都由人的一次动作触发。
+        Assert.False(sync.ThrottleOnSummon);
+        Assert.False(sync.ThrottleOnHide);
         Assert.True(sync.ThrottleOnPageTurn);
-        Assert.False(sync.ThrottleOnInterval);
         Assert.False(sync.ThrottleOnExit);
 
-        Assert.Equal(15, sync.IntervalSeconds);
         Assert.Equal(15, sync.ThrottleSeconds);
     }
 
     [Fact]
-    public void 五个时机各读自己那一对配置()
+    public void 四个时机各读自己那一对配置()
     {
-        // 十个配对（五个动作 + 五个节流开关）以前只靠肉眼核对：写串了不会编译失败，也不会
+        // 八个配对（四个动作 + 四个节流开关）以前只靠肉眼核对：写串了不会编译失败，也不会
         // 有测试变红，只会在某一个时机上悄悄用错方向或错开关。每项给一个不同的值，逐项断言。
         var sync = new SyncSettings
         {
             OnSummon = SyncAction.Pull, ThrottleOnSummon = false,
             OnHide = SyncAction.Compare, ThrottleOnHide = true,
             OnPageTurn = SyncAction.None, ThrottleOnPageTurn = false,
-            OnInterval = SyncAction.Push, ThrottleOnInterval = true,
             OnExit = SyncAction.Compare, ThrottleOnExit = false,
         };
 
         Assert.Equal((SyncAction.Pull, false), sync.For(SyncTrigger.Summoned));
         Assert.Equal((SyncAction.Compare, true), sync.For(SyncTrigger.Hidden));
         Assert.Equal((SyncAction.None, false), sync.For(SyncTrigger.PageTurn));
-        Assert.Equal((SyncAction.Push, true), sync.For(SyncTrigger.Interval));
         Assert.Equal((SyncAction.Compare, false), sync.For(SyncTrigger.Exit));
     }
 
@@ -93,20 +88,14 @@ public sealed class SyncSettingsTests : IDisposable
     }
 
     [Fact]
-    public void 间隔越界时夹回可用范围()
+    public void 节流窗越界时夹回可用范围()
     {
-        // 固定间隔不可为 0：那意味着本轮结束后立即开始下一轮。
-        Assert.Equal(1, SyncSettings.ClampInterval(0));
-        Assert.Equal(1, SyncSettings.ClampInterval(-5));
-        Assert.Equal(SyncSettings.MaxSeconds, SyncSettings.ClampInterval(SyncSettings.MaxSeconds + 1));
-
         // 节流窗可为 0，语义是不节流。
         Assert.Equal(0, SyncSettings.ClampThrottle(0));
         Assert.Equal(0, SyncSettings.ClampThrottle(-3));
         Assert.Equal(SyncSettings.MaxSeconds, SyncSettings.ClampThrottle(99999));
 
         // 范围内的值保持不变。
-        Assert.Equal(7, SyncSettings.ClampInterval(7));
         Assert.Equal(7, SyncSettings.ClampThrottle(7));
     }
 
@@ -122,14 +111,11 @@ public sealed class SyncSettingsTests : IDisposable
                 OnSummon = SyncAction.Pull,
                 OnHide = SyncAction.None,
                 OnPageTurn = SyncAction.Compare,
-                OnInterval = SyncAction.Push,
                 OnExit = SyncAction.None,
                 ThrottleOnSummon = false,
                 ThrottleOnHide = false,
                 ThrottleOnPageTurn = true,
-                ThrottleOnInterval = true,
                 ThrottleOnExit = true,
-                IntervalSeconds = 7,
                 ThrottleSeconds = 0,
             },
         }));
@@ -139,14 +125,11 @@ public sealed class SyncSettingsTests : IDisposable
         Assert.Equal(SyncAction.Pull, loaded.OnSummon);
         Assert.Equal(SyncAction.None, loaded.OnHide);
         Assert.Equal(SyncAction.Compare, loaded.OnPageTurn);
-        Assert.Equal(SyncAction.Push, loaded.OnInterval);
         Assert.Equal(SyncAction.None, loaded.OnExit);
         Assert.False(loaded.ThrottleOnSummon);
         Assert.False(loaded.ThrottleOnHide);
         Assert.True(loaded.ThrottleOnPageTurn);
-        Assert.True(loaded.ThrottleOnInterval);
         Assert.True(loaded.ThrottleOnExit);
-        Assert.Equal(7, loaded.IntervalSeconds);
         Assert.Equal(0, loaded.ThrottleSeconds);
 
         // 枚举按名称保存：该文件可手工编辑，而 JsonFileStore 一旦接受字符串，写成数字的那份就读不回来。
