@@ -121,9 +121,23 @@ public class PaginatorTests
 
         var pages = Paging().Paginate(text, new PageBox(10, 3));
 
-        Assert.All(pages, page => Assert.True(page.Length > 0));
+        Assert.All(pages, page => Assert.True(text.Substring(page.Start, page.Length).Trim().Length > 0));
         Assert.Equal(text.Length, pages[^1].End);
         Assert.Equal(2, pages.Count);
+    }
+
+    [Fact]
+    public void 整页只剩空行时不单独成页()
+    {
+        // 正文刚好占满最后一页时，源站尾巴上那几个 <br> 留下的空行会另起一页——
+        // 那一页在窗口上一个像素都画不出来，用户看到的就是“最后一页是空白”。
+        const string text = "甲\n乙\n丙\n\n\n\n";
+
+        var pages = Paging().Paginate(text, new PageBox(10, 3));
+
+        Assert.Single(pages);
+        Assert.Equal(0, pages[0].Start);
+        Assert.Equal(6, pages[0].End);
     }
 
     [Fact]

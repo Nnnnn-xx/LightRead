@@ -101,9 +101,15 @@ public sealed class Paginator
                 end = start + 1;   // 一行都装不下也要前进，否则死循环
             }
 
-            pages.Add(new TextPage(lines[start].Start, lines[end - 1].End));
+            // 整页都是空白就不成页：正文刚好占满最后一页时，源站尾巴上成批的换行
+            // （以及被剥掉的 <img>/<br> 留下的空行）会另起一页——那一页什么都画不出来。
+            if (!IsBlank(text, lines[start].Start, lines[end - 1].End))
+            {
+                pages.Add(new TextPage(lines[start].Start, lines[end - 1].End));
+                capacity = linesPerPage;
+            }
+
             start = end;
-            capacity = linesPerPage;
         }
 
         if (pages.Count == 0)
@@ -143,6 +149,23 @@ public sealed class Paginator
     /// </summary>
     public static bool EndOfParagraph(string text, TextPage line) =>
         line.End > 0 && line.End <= text.Length && (text[line.End - 1] == '\n' || text[line.End - 1] == '\r');
+
+    /// <summary>
+    /// 这个区间里是不是只剩空白。空行本身不产生内容，但一整页空行会正经占掉一页——
+    /// 分页不看这一层，用户看到的就是“最后一页是空白的”。
+    /// </summary>
+    private static bool IsBlank(string text, int start, int end)
+    {
+        for (var i = start; i < end; i++)
+        {
+            if (!char.IsWhiteSpace(text[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private int LinesPerPage(double height)
     {
