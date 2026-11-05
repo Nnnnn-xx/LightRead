@@ -245,6 +245,13 @@ public sealed record BehaviorConfig
 
     public bool WheelTurnsPages { get; init; } = true;
 
+    /// <summary>
+    /// 按住 Ctrl 滚轮改字号。改的是当前配色方案的字号——和设置页「排版」里那个输入框
+    /// 是同一个字段，所以那边会跟着变。
+    /// 默认关：滚轮平常是翻页的，多按一个修饰键才动排版，免得顺手一滚把外观改掉。
+    /// </summary>
+    public bool CtrlWheelAdjustsFontSize { get; init; }
+
     /// <summary>把每段开头自带的两个全角空格去掉。</summary>
     public bool StripParagraphIndent { get; init; }
 

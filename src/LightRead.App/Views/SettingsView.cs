@@ -42,6 +42,7 @@ internal sealed class SettingsView : Grid
     private readonly TextBox _foregroundBox = new();
     private readonly Button _backgroundSwatch = new();
     private readonly CheckBox _keepVisible = new();
+    private readonly CheckBox _ctrlWheelFont = new();
     private readonly Button _foregroundSwatch = new();
     private readonly TextBox _fontSizeBox = new();
     private readonly TextBox _headingFontSizeBox = new();
@@ -619,8 +620,13 @@ internal sealed class SettingsView : Grid
             }
         };
         typography.Children.Add(Wrap("字体", _fontFamily));
-        typography.Children.Add(NumberRow("字号", _fontSizeBox, 6, 200,
+        typography.Children.Add(NumberRow("字号", _fontSizeBox, FontZoom.Min, FontZoom.Max,
             value => MutateProfile(p => p with { FontSize = value }, false)));
+        typography.Children.Add(CheckRow("Ctrl + 滚轮改字号", _ctrlWheelFont,
+            () => _host.Behavior.CtrlWheelAdjustsFontSize,
+            value => _host.UpdateBehavior(_host.Behavior with { CtrlWheelAdjustsFontSize = value })));
+        typography.Children.Add(Hint("在阅读窗上按住 Ctrl 滚动滚轮，每格 ±1 磅（" +
+                                     $"{FontZoom.Min:0}–{FontZoom.Max:0}），改的就是上面这个字号。默认关闭。"));
 
         typography.Children.Add(NumberRow("行距", _lineSpacingBox, 1, 3,
             value => MutateProfile(p => p with { LineSpacing = value }, false)));

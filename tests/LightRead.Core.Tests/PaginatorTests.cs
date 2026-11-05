@@ -12,9 +12,13 @@ internal sealed class FakeMeasurer : ITextMeasurer
     {
         _charWidth = charWidth;
         LineHeight = lineHeight;
+        TextHeight = lineHeight;
     }
 
     public double LineHeight { get; }
+
+    /// <summary>假字体默认没有行距：字高就等于行高，分页只按整行算。</summary>
+    public double TextHeight { get; init; }
 
     public double MeasureWidth(string text, int start, int length) => length * _charWidth;
 }
@@ -155,10 +159,10 @@ public class PaginatorTests
     [Fact]
     public void 第一页可以少装几行()
     {
-        // 100 字 ÷ 每行 10 字 = 10 行；每页 3 行，第一页留 1 行给章节名，只装 2 行。
+        // 100 字 ÷ 每行 10 字 = 10 行；每页 3 行，第一页留 1 行的高度给章节名，只装 2 行。
         var text = new string('字', 100);
 
-        var pages = Paging().Paginate(text, new PageBox(10, 3), firstPageReservedLines: 1);
+        var pages = Paging().Paginate(text, new PageBox(10, 3), firstPageReservedHeight: 1.0);
 
         Assert.Equal(4, pages.Count);          // 2 + 3 + 3 + 2
         Assert.Equal(20, pages[0].Length);     // 第一页两行
@@ -176,7 +180,7 @@ public class PaginatorTests
         var text = new string('字', 100);
 
         var defaulted = Paging().Paginate(text, new PageBox(10, 3));
-        var explicitZero = Paging().Paginate(text, new PageBox(10, 3), firstPageReservedLines: 0);
+        var explicitZero = Paging().Paginate(text, new PageBox(10, 3), firstPageReservedHeight: 0);
 
         Assert.Equal(defaulted.Count, explicitZero.Count);
         for (var i = 0; i < defaulted.Count; i++)
@@ -186,10 +190,10 @@ public class PaginatorTests
     }
 
     [Fact]
-    public void 留的行数再多也让第一页至少装一行()
+    public void 留的高度再多也让第一页至少装一行()
     {
         // 防的是"容量算成 0 就永远翻不到下一页"这类死循环。
-        var pages = Paging().Paginate(new string('字', 100), new PageBox(10, 3), firstPageReservedLines: 99);
+        var pages = Paging().Paginate(new string('字', 100), new PageBox(10, 3), firstPageReservedHeight: 99);
 
         Assert.NotEmpty(pages);
         Assert.True(pages[0].Length > 0);
@@ -236,6 +240,48 @@ public class PaginatorTests
 
         // 第二页从第 3 段开始（页首不留间距），所以能装下第 3、4 段
         Assert.Equal("CCCCCCCCCC", text.Substring(pages[1].Start, 10));
+    }
+
+    [Fact]
+    public void 一行字放不下整行时_按字的实际高度再塞一行()
+    {
+        // 真实字体里字高比行距矮（16 号 YaHei 的字高约 20.3，配 1.5 倍行距是 24）。
+        // 按整行收钱的话，页底剩下的那点高度（这里 2）明明够再写一行字，却被判成"放不下"，
+        // 于是每页底下空一条谁也解释不了的空白——用户看到的就是"窗口下面明明还能放字"。
+        var measurer = new FakeMeasurer(charWidth: 1, lineHeight: 5) { TextHeight = 2 };
+        var text = new string('字', 100);
+
+        var pages = new Paginator(measurer).Paginate(text, new PageBox(10, 12));
+
+        // 字高 2 + 两个行距 5 + 5 = 12，正好三行；按整行算只有 12/5 = 2 行。
+        Assert.Equal(30, pages[0].Length);
+    }
+
+    [Fact]
+    public void 盒子比一行字还矮时也至少装一行()
+    {
+        // 字高被夹到盒高，所以第一行无条件上页——否则容量算成 0 就永远翻不动。
+        var measurer = new FakeMeasurer(charWidth: 1, lineHeight: 5) { TextHeight = 4 };
+
+        var pages = new Paginator(measurer).Paginate(new string('字', 100), new PageBox(10, 1.5));
+
+        Assert.Equal(10, pages[0].Length);
+    }
+
+    [Fact]
+    public void 章名按像素预留_只在第一页生效()
+    {
+        // 章名是"一段文字"，不是"整数行"：量出来 2.5 就留 2.5，
+        // 取整成 3 行会把半行白扔，章节首页就比别的页少装一行。
+        var measurer = new FakeMeasurer(charWidth: 1, lineHeight: 5) { TextHeight = 2 };
+        var text = new string('字', 100);
+
+        var pages = new Paginator(measurer).Paginate(text, new PageBox(10, 12), firstPageReservedHeight: 2.5);
+
+        // 2.5 + 2 + 5 = 9.5 还能再放一行（9.5 + 5 > 12 放不下）→ 两行。
+        Assert.Equal(20, pages[0].Length);
+        // 第二页不再预留，满三行。
+        Assert.True(pages[1].Length >= 30);
     }
 
     private static int CountLines(string text, TextPage page)

@@ -118,10 +118,19 @@ public sealed class ReaderSession
     private IReadOnlyList<TextPage> Pages { get; set; } = [];
 
     /// <summary>
-    /// 给定章节标题，返回它在章节首页占几行正文。由界面层赋值——只有它能真正
-    /// 测量文字（用最终要渲染的那个控件去量，两者必然一致）。没赋值就按 0 行。
+    /// 给定章节标题，返回它在章节首页占掉的高度（像素）。由界面层赋值——只有它能真正
+    /// 测量文字（用最终要渲染的那个控件去量，两者必然一致）。没赋值就按 0 算。
+    ///
+    /// 按像素而不是按行数：标题比一整行矮的时候，取整成一行就把差值白扔了，
+    /// 章节首页会比别的页少装一点内容。
     /// </summary>
-    public Func<string, int>? MeasureHeadingLines { get; set; }
+    public Func<string, double>? MeasureHeadingHeight { get; set; }
+
+    /// <summary>相邻两行起点之差。渲染层取这个值，别自己再按字号算一遍。</summary>
+    public double LineHeight => _measurer.LineHeight;
+
+    /// <summary>一行字真正占的高度（≤ <see cref="LineHeight"/>，差额是行距）。</summary>
+    public double TextHeight => _measurer.TextHeight;
 
     /// <summary>段间距（与字号同单位）。同样由界面层提供——它属于外观配置。</summary>
     public Func<double>? ParagraphSpacingSource { get; set; }
@@ -426,14 +435,14 @@ public sealed class ReaderSession
         }
 
         var paginator = new Paginator(_measurer);
-        // 章节第一页顶部要显示章节名，占掉若干行正文的高度。标题长到两行、
-        // 三行都正常，所以这个行数是量出来的，不是常数。
-        var headingLines = string.IsNullOrEmpty(ChapterTitle) ? 0 : (MeasureHeadingLines?.Invoke(ChapterTitle) ?? 0);
+        // 章节第一页顶部要显示章节名，占掉一段正文高度。标题长到两行、三行都正常，
+        // 所以这个高度是量出来的，不是常数。
+        var headingHeight = string.IsNullOrEmpty(ChapterTitle) ? 0 : (MeasureHeadingHeight?.Invoke(ChapterTitle) ?? 0);
         // 配置里是"倍行高"，分页内部按高度算，所以在这里换算一次。
         // 只有这一处换算——渲染那边用同一个式子，两边不会各算各的。
         var paragraphSpacing = (ParagraphSpacingSource?.Invoke() ?? 0) * _measurer.LineHeight;
         // 切页只用已经断好的行，不再自己断一次（以前同一份文本、同一个宽度断了两遍）。
-        Pages = paginator.Paginate(cache.Lines, cache.Sanitized.Display, _box, headingLines, paragraphSpacing);
+        Pages = paginator.Paginate(cache.Lines, cache.Sanitized.Display, _box, headingHeight, paragraphSpacing);
         var displayOffset = _sanitized.ToDisplay(ChapterRawOffset);
         PageIndex = Paginator.PageIndexForOffset(Pages, displayOffset);
         SyncAnchorFromPage();

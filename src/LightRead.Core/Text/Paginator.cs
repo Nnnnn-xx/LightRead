@@ -18,7 +18,18 @@ public readonly record struct RenderedLine(string Text, bool EndsParagraph);
 
 public interface ITextMeasurer
 {
+    /// <summary>相邻两行起点的距离（行盒 pitch）。</summary>
     double LineHeight { get; }
+
+    /// <summary>
+    /// 一行字真正占的高度——字体自然行高（WPF 侧就是 FormattedText.Height），
+    /// 恒 ≤ <see cref="LineHeight"/>，差额是行距（lead）。
+    ///
+    /// 分页必须用它算「最后一行的下沿」：一页 n 行只占 (n-1)×LineHeight + TextHeight，
+    /// 不是 n×LineHeight。按行盒整行收钱的话，盒高除以行盒的余数里只要放得下一行字，
+    /// 那行就被白扔了——行距调到 2.0 时有三分之一的窗口高度会这样，页底看上去空着一块。
+    /// </summary>
+    double TextHeight { get; }
 
     double MeasureWidth(string text, int start, int length);
 }
@@ -41,17 +52,18 @@ public sealed class Paginator
     /// </summary>
     public IReadOnlyList<TextPage> BreakIntoLines(string text, double width) => BreakIntoLinesCore(text, width);
 
-    /// <param name="firstPageReservedLines">
-    /// 第一页要留出的行数（例如顶部显示章节名，占掉正文一行的高度）。
-    /// 只影响第一页；总容量算成 0 时至少仍装一行，否则翻页会死循环。
+    /// <param name="firstPageReservedHeight">
+    /// 第一页顶部被别的元素占掉的高度（例如章节名）。按像素算、不按整行取整——
+    /// 标题比一整行矮时，差出来的那点高度还能还给正文。
+    /// 只影响第一页；余量算成 0 时至少仍装一行，否则翻页会死循环。
     /// </param>
     /// <param name="paragraphSpacing">段间距，与行高同单位。0 表示段落之间不留额外空隙。</param>
     public IReadOnlyList<TextPage> Paginate(
         string text,
         PageBox box,
-        int firstPageReservedLines = 0,
+        double firstPageReservedHeight = 0,
         double paragraphSpacing = 0) =>
-        Paginate(BreakIntoLinesCore(text, box.Width), text, box, firstPageReservedLines, paragraphSpacing);
+        Paginate(BreakIntoLinesCore(text, box.Width), text, box, firstPageReservedHeight, paragraphSpacing);
 
     /// <summary>
     /// 按<b>已经断好的行</b>切页。
@@ -62,16 +74,23 @@ public sealed class Paginator
         IReadOnlyList<TextPage> lines,
         string text,
         PageBox box,
-        int firstPageReservedLines = 0,
+        double firstPageReservedHeight = 0,
         double paragraphSpacing = 0)
     {
-
-        var linesPerPage = Math.Max(1, LinesPerPage(box.Height));
-        var firstPageLines = Math.Max(1, linesPerPage - Math.Max(0, firstPageReservedLines));
+        // 预算按像素算，而且第一行只按「一行字实际占多高」收钱：
+        // 一页 n 行占 (n-1)×LineHeight + TextHeight（段间距另加）。
+        // 行盒里比字高出来的那截是行距，本来就不该算进"这一行占了多少"。
+        var height = _measurer.LineHeight <= 0 || double.IsNaN(box.Height) || box.Height <= 0
+            ? 0
+            : box.Height;
+        var textHeight = Math.Min(Math.Max(0, _measurer.TextHeight), height);
+        var reserved = double.IsNaN(firstPageReservedHeight)
+            ? 0
+            : Math.Clamp(firstPageReservedHeight, 0, Math.Max(0, height - textHeight));
 
         var pages = new List<TextPage>();
         var start = 0;
-        var capacity = firstPageLines;
+        var inset = reserved;
 
         // 段间距按高度累加，而不是"每页几行"——因为每行的高度不再相同：
         // 段落末尾那一行后面要多留一段空隙，于是每页装几行取决于这一页里
@@ -79,20 +98,25 @@ public sealed class Paginator
         var spacing = Math.Max(0, paragraphSpacing);
         while (start < lines.Count)
         {
-            var used = 0.0;
+            var used = inset;
             var end = start;
 
             while (end < lines.Count)
             {
+                var first = end == start;
+
                 // 页首不留段间距：那一段空隙在页与页之间是浪费，
                 // 而且会让每页都少装一行。
-                var gap = end > start && EndOfParagraph(text, lines[end - 1]) ? spacing : 0;
-                if (used + gap + _measurer.LineHeight > capacity * _measurer.LineHeight)
+                var gap = first || !EndOfParagraph(text, lines[end - 1]) ? 0 : spacing;
+                var advance = first ? textHeight : _measurer.LineHeight;
+
+                // 第一行无条件上页（盒子再矮也得有内容），否则翻页会停住。
+                if (!first && used + gap + advance > height)
                 {
                     break;
                 }
 
-                used += gap + _measurer.LineHeight;
+                used += gap + advance;
                 end++;
             }
 
@@ -106,7 +130,7 @@ public sealed class Paginator
             if (!IsBlank(text, lines[start].Start, lines[end - 1].End))
             {
                 pages.Add(new TextPage(lines[start].Start, lines[end - 1].End));
-                capacity = linesPerPage;
+                inset = 0;   // 章节名的预留只发生在第一页
             }
 
             start = end;
@@ -165,17 +189,6 @@ public sealed class Paginator
         }
 
         return true;
-    }
-
-    private int LinesPerPage(double height)
-    {
-        if (_measurer.LineHeight <= 0 || double.IsNaN(height) || height <= 0)
-        {
-            return 1;
-        }
-
-        var count = (int)Math.Floor(height / _measurer.LineHeight);
-        return Math.Max(1, count);
     }
 
     private List<TextPage> BreakIntoLinesCore(string text, double width)

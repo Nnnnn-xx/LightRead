@@ -75,6 +75,15 @@ internal sealed class ReadingWindow : Window
     private bool _overlayConsumedClick;
     private bool _chaptersOpen;
 
+    /// <summary>
+    /// 有东西盖在正文上：书架菜单、引导页、章节列表。这些浮层自己吃滚轮，
+    /// 全局钩子那条路要知道，否则按住 Ctrl 滚章节列表会变成改字号。
+    /// </summary>
+    public bool IsOverlayOpen => _hubOpen || _onboardingOpen || _chaptersOpen;
+
+    /// <summary>Ctrl+滚轮改字号攒的增量：触控板一格会给好几次小 Delta（见 FontZoom.NotchStep）。</summary>
+    private double _wheelFontAccum;
+
     public ReadingWindow(AppHost host)
     {
         _host = host;
@@ -102,6 +111,10 @@ internal sealed class ReadingWindow : Window
         _root.MouseWheel += OnRootMouseWheel;
         _root.MouseRightButtonUp += OnRootMouseRightButtonUp;
         _root.SizeChanged += (_, _) => _host.Relayout();
+
+        // 窗口被拖到另一块缩放比例不同的屏幕上时，字宽会整体变一次。度量里存着 DPI，
+        // 所以这里要重来一遍（换度量 → 认尺寸 → 分页 → 重画），否则断行按旧 DPI 算。
+        DpiChanged += (_, _) => _host.ApplyAppearance();
 
         SourceInitialized += OnSourceInitialized;
         Closing += (_, _) => _host.RememberGeometry();
@@ -176,7 +189,7 @@ internal sealed class ReadingWindow : Window
         _chapterHeading.FontWeight = profile.HeadingBold ? FontWeights.SemiBold : FontWeights.Normal;
 
         // 对齐不影响换行：标题横跨整个页面宽度（水平方向默认拉伸），
-        // 居中只是把已有的文字左右摆，MeasureHeadingLines 量出来的行数依然准。
+        // 居中只是把已有的文字左右摆，MeasureHeadingHeight 量出来的高度依然准。
         _chapterHeading.TextAlignment = profile.HeadingAlignment == HeadingAlignmentMode.Center
             ? TextAlignment.Center
             : TextAlignment.Left;
@@ -215,18 +228,13 @@ internal sealed class ReadingWindow : Window
     }
 
     /// <summary>
-    /// 量出标题在页面宽度下会占几行正文。用真正要渲染的那个 TextBlock 去量，
-    /// 所以分页让出的空间和实际排版必然一致。
+    /// 量出标题在页面宽度下实际占的高度（像素）。用真正要渲染的那个 TextBlock 去量，
+    /// 所以分页让出的空间和实际排版必然一致。按像素给，不按行取整——标题比一整行
+    /// 矮的时候，取整成一行会把差值白扔，章节首页就比别的页少装一点。
     /// </summary>
-    public int MeasureHeadingLines(string title)
+    public double MeasureHeadingHeight(string title)
     {
         if (string.IsNullOrWhiteSpace(title))
-        {
-            return 0;
-        }
-
-        var lineHeight = Math.Max(1, _host.Profile.FontSize) * Math.Max(1, _host.Profile.LineSpacing);
-        if (lineHeight <= 0)
         {
             return 0;
         }
@@ -246,7 +254,7 @@ internal sealed class ReadingWindow : Window
             _chapterHeading.MaxWidth = width;
             _chapterHeading.Text = title;
             _chapterHeading.Measure(new Size(width, double.PositiveInfinity));
-            return Math.Max(0, (int)Math.Ceiling(_chapterHeading.DesiredSize.Height / lineHeight));
+            return Math.Max(0, _chapterHeading.DesiredSize.Height);
         }
         finally
         {
@@ -259,8 +267,11 @@ internal sealed class ReadingWindow : Window
         var profile = _host.Profile;
         var foreground = new SolidColorBrush(ScreenColor.FromHex(profile.Foreground, Colors.Gainsboro));
 
-        // 行高在这里算一次，Update 与段间距共用——两处各写一遍迟早不一致。
-        var lineHeight = Math.Max(1, profile.FontSize) * Math.Max(1, profile.LineSpacing);
+        // 行盒高度与字高都从会话里的度量取，绝不在这里按字号重算一遍：
+        // 分页用的是度量的数，渲染若自己算一份，两份一旦不同（行距小于自然行高时
+        // 度量会抬到自然行高），正文就会越画越靠下、最后几行压到页脚上。
+        var lineHeight = session.LineHeight;
+        var textHeight = session.TextHeight;
 
         _renderer.Update(
             session.LinesForPage(session.PageIndex),
@@ -271,6 +282,7 @@ internal sealed class ReadingWindow : Window
                 FontStretches.Normal),
             Math.Clamp(profile.FontSize, 6, 200),
             lineHeight,
+            textHeight,
             profile.LetterSpacing,
             foreground);
 
@@ -292,9 +304,7 @@ internal sealed class ReadingWindow : Window
             _renderer.TopOffset = 0;
         }
 
-        // 段间距与分页用的是同一个值：分页按它算每页装几行，渲染按它下移，
-        // 两边一旦不同源，段落间距就会把正文挤出页面底部。
-        // 与分页用同一个式子：配置里是倍行高，这里换算成高度。
+        // 段间距与分页用的是同一个式子：配置里是倍行高，两处都换算成像素。
         // 两边一旦不同源，段间距就会把正文挤出页面底部。
         _renderer.ParagraphSpacing = Math.Max(0, profile.ParagraphSpacing) * lineHeight;
 
@@ -851,7 +861,28 @@ internal sealed class ReadingWindow : Window
 
     private void OnRootMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_chaptersOpen || !_host.Behavior.WheelTurnsPages)
+        if (_chaptersOpen)
+        {
+            return;
+        }
+
+        // Ctrl+滚轮改字号：先于翻页判断——按着修饰键就不是想翻页。
+        // 开关关着时 Ctrl 不改变滚轮的含义，照旧翻页。
+        // 正常这条路走不到：全局钩子（AppHost.OnGlobalWheel）先把它接走了，
+        // 而且焦点在别的窗口时只有钩子收得到。这里留着是钩子没装成时的兜底。
+        if (_host.Behavior.CtrlWheelAdjustsFontSize && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            var steps = FontZoom.NotchStep(ref _wheelFontAccum, e.Delta);
+            if (steps != 0)
+            {
+                _host.AdjustFontSize(steps);
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (!_host.Behavior.WheelTurnsPages)
         {
             return;
         }

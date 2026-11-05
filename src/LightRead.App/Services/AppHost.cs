@@ -61,6 +61,18 @@ internal sealed class AppHost : IDisposable
         new() { Interval = TimeSpan.FromMilliseconds(33) };
     private AutoHideStateMachine _visibility = new();
 
+    /// <summary>Ctrl+滚轮攒出来的级数。钩子回调里只攒数，重排排到 UI 队列上做（见 <see cref="OnGlobalWheel"/>）。</summary>
+    private int _wheelZoomSteps;
+
+    /// <summary>同上，用来把触控板的零碎增量攒成一格（见 <see cref="FontZoom.NotchStep"/>）。</summary>
+    private double _wheelFontAccum;
+
+    private bool _wheelZoomQueued;
+
+    /// <summary>钩子回调跑在 UI 线程上，但重排不能在那里做：用这个派发器排到消息循环之后。</summary>
+    private readonly System.Windows.Threading.Dispatcher _dispatcher =
+        System.Windows.Threading.Dispatcher.CurrentDispatcher;
+
     private ReadingWindow? _reading;
     private ManageWindow? _manage;
 
@@ -117,7 +129,7 @@ internal sealed class AppHost : IDisposable
             _config.Behavior.TocRuleEnableOverrides,
             _config.Behavior.FallbackChunkChars);
         _session = new ReaderSession(_webSource, CreateMeasurer());
-        _session.MeasureHeadingLines = title => _reading?.MeasureHeadingLines(title) ?? 0;
+        _session.MeasureHeadingHeight = title => _reading?.MeasureHeadingHeight(title) ?? 0;
         _session.ParagraphSpacingSource = () => Math.Max(0, Profile.ParagraphSpacing);
 
         // 四个同步时机（唤起、隐藏、翻页、退出）的动作由 SyncSettings 配置，
@@ -178,6 +190,7 @@ internal sealed class AppHost : IDisposable
             LeftButtonDown = OnLeftButtonDown,
             LeftButtonUp = OnLeftButtonUp,
             RightButtonDown = OnRightButtonDown,
+            Wheel = OnGlobalWheel,
         };
         _mouse.Install();
 
@@ -325,13 +338,27 @@ internal sealed class AppHost : IDisposable
     private ITextMeasurer CreateMeasurer()
     {
         var profile = _config.CurrentProfile;
-        var pixelsPerDip = VisualTreeHelper.GetDpi(new DrawingVisual()).PixelsPerDip;
         return new WpfTextMeasurer(
             new Typeface(new FontFamily(profile.FontFamily), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
             Math.Clamp(profile.FontSize, 6, 200),
             Math.Max(1, profile.FontSize) * Math.Max(1, profile.LineSpacing),
             profile.LetterSpacing,
-            pixelsPerDip);
+            PixelsPerDip());
+    }
+
+    /// <summary>
+    /// 度量用的 DPI 必须和真正画字的那个控件一致。<see cref="FormattedText"/> 按 DIP 换算字宽，
+    /// 拿主屏的 DPI 去量副屏上的窗口，断行就按错的字宽算：字会提前折行（一行少装几个字），
+    /// 或者一行最后一个字被切到盒子外面。窗口还没和显示器建立连接时才退回主屏。
+    /// </summary>
+    private double PixelsPerDip()
+    {
+        if (_reading is { } reading && PresentationSource.FromVisual(reading) is not null)
+        {
+            return VisualTreeHelper.GetDpi(reading).PixelsPerDip;
+        }
+
+        return VisualTreeHelper.GetDpi(new DrawingVisual()).PixelsPerDip;
     }
 
     // ---- 落盘 ----
@@ -373,6 +400,83 @@ internal sealed class AppHost : IDisposable
         _config = _config.WithCurrentProfile(profile);
         Persist();
         ShowReadingMessage(null);
+        ApplyAppearance();
+    }
+
+    /// <summary>
+    /// 全局滚轮里唯一会被接过手的那一种：Ctrl+滚轮改字号。
+    ///
+    /// 为什么不挂在窗口的 MouseWheel 上：系统把 WM_MOUSEWHEEL 送给**有焦点的窗口**，
+    /// 不是鼠标底下那个。常显阅读页调外观时焦点在设置页、鼠标在阅读页上，
+    /// 那一格会滚设置页——恰好是该改字号的时候不生效。
+    ///
+    /// 钩子回调必须快（低级钩子超时会被系统摘掉），所以这里只攒级数、把重排排到 UI 队列；
+    /// 返回 true 吞掉这一格，免得它接着去滚下面那个窗口。
+    /// </summary>
+    private bool OnGlobalWheel(int x, int y, int delta)
+    {
+        if (!_config.Behavior.CtrlWheelAdjustsFontSize ||
+            (NativeMethods.GetAsyncKeyState(NativeMethods.VkControl) & 0x8000) == 0 ||
+            _reading?.IsOverlayOpen == true ||
+            !IsCursorOverReadingWindow(x, y))
+        {
+            return false;
+        }
+
+        _wheelZoomSteps += FontZoom.NotchStep(ref _wheelFontAccum, delta);
+        if (_wheelZoomSteps != 0 && !_wheelZoomQueued)
+        {
+            _wheelZoomQueued = true;
+            _ = _dispatcher.BeginInvoke(
+                System.Windows.Threading.DispatcherPriority.Background,
+                new Action(() =>
+                {
+                    _wheelZoomQueued = false;
+                    var steps = _wheelZoomSteps;
+                    _wheelZoomSteps = 0;
+                    if (steps != 0)
+                    {
+                        AdjustFontSize(steps);
+                    }
+                }));
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 光标是不是真的落在阅读页上。用窗口命中（WindowFromPoint）而不是配置里的矩形：
+    /// 窗口被拖到别处、或者上面压着别的窗口时，矩形会骗人。
+    /// </summary>
+    private bool IsCursorOverReadingWindow(int x, int y)
+    {
+        if (_reading?.Handle is not { } handle || handle == IntPtr.Zero || !_reading.IsVisible)
+        {
+            return false;
+        }
+
+        var hit = NativeMethods.WindowFromPoint(new Point32 { X = x, Y = y });
+        return hit != IntPtr.Zero && NativeMethods.GetAncestor(hit, NativeMethods.GaRoot) == handle;
+    }
+
+    /// <summary>
+    /// Ctrl+滚轮调字号：一格 1 磅，夹在 <see cref="FontZoom.Min"/>–<see cref="FontZoom.Max"/>。
+    ///
+    /// 落的是当前配色方案（所以设置页里那个「字号」跟着变），走的也是设置页同一条路：
+    /// 换 profile → 重排 → 重画。滚到 6 或 200 就什么都不做——到头了既不用重排，
+    /// 也不必为同一个值再写一次盘。
+    /// </summary>
+    public void AdjustFontSize(int steps)
+    {
+        var profile = _config.CurrentProfile;
+        var size = FontZoom.Clamp(profile.FontSize + steps);
+        if (Math.Abs(size - profile.FontSize) < 0.0001)
+        {
+            return;
+        }
+
+        _config = _config.WithCurrentProfile(profile with { FontSize = size });
+        Persist();
         ApplyAppearance();
     }
 

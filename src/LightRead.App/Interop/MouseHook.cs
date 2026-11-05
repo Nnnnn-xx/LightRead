@@ -34,6 +34,13 @@ internal sealed class MouseHook : IDisposable
     /// <summary>右键按下。取色时用它取消；返回 true 表示吞掉这次点击。</summary>
     public Func<int, int, bool>? RightButtonDown { get; set; }
 
+    /// <summary>
+    /// 滚轮。参数是物理像素的屏幕坐标与增量（一格 ±120）；返回 true 表示吞掉这一格。
+    /// 走钩子而不是窗口的 MouseWheel，是因为系统把滚轮送给**有焦点的窗口**——
+    /// 焦点在设置页、鼠标却在阅读页上时，窗口收不到这一格。
+    /// </summary>
+    public Func<int, int, int, bool>? Wheel { get; set; }
+
     public void Install()
     {
         if (_handle != IntPtr.Zero)
@@ -85,6 +92,15 @@ internal sealed class MouseHook : IDisposable
 
             case NativeMethods.WmLButtonUp:
                 if (LeftButtonUp?.Invoke(data.Point.X, data.Point.Y) == true)
+                {
+                    return 1;
+                }
+
+                break;
+
+            case NativeMethods.WmMouseWheel:
+                // 增量在 MouseData 的高字里，带符号。
+                if (Wheel?.Invoke(data.Point.X, data.Point.Y, (short)(data.MouseData >> 16)) == true)
                 {
                     return 1;
                 }

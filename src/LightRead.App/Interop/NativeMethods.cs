@@ -46,6 +46,12 @@ internal static class NativeMethods
     public const int WmLButtonDown = 0x0201;
     public const int WmLButtonUp = 0x0202;
     public const int WmRButtonDown = 0x0204;
+    public const int WmMouseWheel = 0x020A;
+
+    public const int VkControl = 0x11;
+
+    /// <summary>GetAncestor 的 GA_ROOT：从命中到的子窗口往回到顶层窗口。</summary>
+    public const uint GaRoot = 2;
 
     public const int HtClient = 1;
     public const int HtCaption = 2;
@@ -81,6 +87,17 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hWnd, out Rect32 rect);
+
+    /// <summary>屏幕坐标上压着的是哪个窗口。判断"鼠标真的在阅读页上"要用它，不能只看矩形。</summary>
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(Point32 point);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    /// <summary>修饰键的当前状态。高位为 1 表示按着。</summary>
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetDC(IntPtr hWnd);

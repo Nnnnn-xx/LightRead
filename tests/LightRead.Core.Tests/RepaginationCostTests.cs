@@ -24,9 +24,9 @@ public class RepaginationCostTests
         var paginator = new Paginator(new FakeMeasurer());
         var box = new PageBox(10, 3);
 
-        var selfContained = paginator.Paginate(text, box, firstPageReservedLines: 1, paragraphSpacing: 0.5);
+        var selfContained = paginator.Paginate(text, box, firstPageReservedHeight: 1.0, paragraphSpacing: 0.5);
         var lines = paginator.BreakIntoLines(text, box.Width);
-        var reusing = paginator.Paginate(lines, text, box, firstPageReservedLines: 1, paragraphSpacing: 0.5);
+        var reusing = paginator.Paginate(lines, text, box, firstPageReservedHeight: 1.0, paragraphSpacing: 0.5);
 
         Assert.Equal(selfContained.Count, reusing.Count);
         for (var i = 0; i < selfContained.Count; i++)
@@ -105,9 +105,12 @@ internal sealed class CountingMeasurer : ITextMeasurer
     {
         _charWidth = charWidth;
         LineHeight = lineHeight;
+        TextHeight = lineHeight;
     }
 
     public double LineHeight { get; }
+
+    public double TextHeight { get; }
 
     public long MeasureCalls { get; private set; }
 
