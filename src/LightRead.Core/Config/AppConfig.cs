@@ -134,7 +134,7 @@ public enum SyncAction
 /// </summary>
 public enum SyncTrigger
 {
-    /// <summary>阅读页被唤起（双击召唤、从管理窗返回后重新显示）。</summary>
+    /// <summary>阅读页被唤起（三击召唤、从管理窗返回后重新显示）。</summary>
     Summoned,
 
     /// <summary>阅读页隐藏。</summary>
@@ -276,7 +276,7 @@ public sealed record BehaviorConfig
     ///
     /// 它要解决的不是「权限不够」，而是「和提权的程序不平级」：以管理员身份运行的程序（很多游戏）
     /// 占着前台时，完整性级别更低的进程抢不到前台（UIPI 会挡下），阅读窗唤出来也会被压在它下面
-    /// ——表现就是「双击唤出没反应，退出那个程序又好了」。开着的话每次启动都会弹一次 UAC，
+    /// ——表现就是「三击唤出没反应，退出那个程序又好了」。开着的话每次启动都会弹一次 UAC，
     /// 所以由用户自己决定，不默认打开。
     /// </summary>
     public bool RunAsAdministrator { get; init; }

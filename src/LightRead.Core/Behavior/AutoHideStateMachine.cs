@@ -59,7 +59,7 @@ public sealed class AutoHideStateMachine
         }
     }
 
-    /// <summary>在唤起区内双击。总开关关闭时完全无效。</summary>
+    /// <summary>在唤起区内三击。总开关关闭时完全无效。</summary>
     public void Summoned()
     {
         if (!MasterSwitchOn)
@@ -70,7 +70,7 @@ public sealed class AutoHideStateMachine
         Visibility = ReadingVisibility.VisibleArmed;
     }
 
-    /// <summary>切换总开关。关闭时立刻隐藏；重新打开时窗口不会自己出现，要等双击。</summary>
+    /// <summary>切换总开关。关闭时立刻隐藏；重新打开时窗口不会自己出现，要等三击。</summary>
     public void SetMasterSwitch(bool on)
     {
         MasterSwitchOn = on;

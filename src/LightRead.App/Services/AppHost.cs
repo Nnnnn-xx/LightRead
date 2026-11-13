@@ -79,8 +79,14 @@ internal sealed class AppHost : IDisposable
     private Rect32 _summonRect;
     private bool _cursorInside;
     private bool _swallowNextUp;
-    private long _lastClickTicks;
-    private Point32 _lastClickPoint;
+
+    /// <summary>唤起用的连击计数。判据在 Core 里，见 <see cref="ClickStreak"/>。</summary>
+    private readonly ClickStreak _summonClicks = new();
+
+    /// <summary>系统的双击判据，装钩子时取一次。用户在鼠标设置里改过它就随下次启动生效。</summary>
+    private int _doubleClickMs = 500;
+    private int _doubleClickRadiusX = 4;
+    private int _doubleClickRadiusY = 4;
     /// <summary>上次与服务端通信的时刻，用于节流窗判定（见 <see cref="SyncSettings.ThrottleSeconds"/>）。</summary>
     private DateTime _lastProgressWrite = DateTime.MinValue;
 
@@ -183,7 +189,12 @@ internal sealed class AppHost : IDisposable
 
         _hotkeys = new HotkeyManager { Pressed = OnHotkeyPressed };
         _hotkeys.Apply(_config.Behavior);
-
+        // 连击的判据问系统要：用户在鼠标设置里把双击调快/调慢、把判定半径调宽，这里的「三击」
+        // 就跟着变，跟他双击一个文件夹的手感是同一套。装钩子时取一次——钩子回调里每次按下都
+        // 进一次 user32 太亏，改过设置的人重启程序就会生效。
+        _doubleClickMs = (int)NativeMethods.GetDoubleClickTime();
+        _doubleClickRadiusX = NativeMethods.GetSystemMetrics(NativeMethods.SmCxDoubleClk);
+        _doubleClickRadiusY = NativeMethods.GetSystemMetrics(NativeMethods.SmCyDoubleClk);
         _mouse = new MouseHook
         {
             Moved = OnMouseMoved,
@@ -965,10 +976,10 @@ internal sealed class AppHost : IDisposable
     private bool OnRightButtonDown(int x, int y) => TryCancelColorPick();
 
     /// <summary>
-    /// 唤起用的那次双击：吞掉第二次按下（以及配对的抬起），所以下层不会触发双击语义。
-    /// 第一次按下早已送达下层，这是全局钩子能做到的极限。
+    /// 唤起用的第三次点击：吞掉这次按下（以及配对的抬起），所以下层不会收到这一击。
+    /// 前两击照常交给下层，它要拿这两下凑成一次双击是它自己的事。
     ///
-    /// 吞掉是替下层那个程序做的决定——那个双击它永远收不到——所以只有真叫得出窗口时才吞，
+    /// 吞掉是替下层那个程序做的决定——这一击它永远收不到——所以只有真叫得出窗口时才吞，
     /// 判据与唤起是同一个：见下面总开关那一段。
     /// </summary>
     private bool OnLeftButtonDown(int x, int y)
@@ -979,40 +990,39 @@ internal sealed class AppHost : IDisposable
             return true;
         }
 
-        // 总开关关着：唤起区这一档整个不存在，连双击的账都不记。
+        // 总开关关着：唤起区这一档整个不存在，连三击的账都不记。
         //
         // 必须单独拦在这里，是因为 Summon 在总开关关着时是个空动作
         // （AutoHideStateMachine.Summoned 直接返回），而这个处理器只要走到末尾就一定返回 true：
-        // 「窗口没出来」与「下层的一次双击被吃掉了」于是同时成立。表现就是阅读窗原来压着的那个
-        // 文件夹变成「点得中、打不开」——单击能选中，双击被吃掉。
+        // 「窗口没出来」与「下层的第三次点击被吃掉了」于是同时成立——下层那一击就白丢了。
         //
-        // 记账一起跳过也是必须的：关着开关时攒下的两次点击若留在账上，重新打开开关之后
-        // 单独一次点击就会被当成双击，窗口自己跳出来。
+        // 记账一起清掉也是必须的：关着开关时攒下的几击若留在账上，重新打开开关之后
+        // 单独一次点击就会被当成三击，窗口自己跳出来。
         if (!_visibility.MasterSwitchOn)
         {
+            _summonClicks.Reset();
             return false;
         }
 
-        var now = Environment.TickCount64;
-        var isDoubleClick = _lastClickTicks != 0 &&
-                            now - _lastClickTicks <= 500 &&
-                            Math.Abs(x - _lastClickPoint.X) <= 4 &&
-                            Math.Abs(y - _lastClickPoint.Y) <= 4;
+        // 只有「窗口藏起来了」且「这一下落在唤起区里」才进这一串。
+        // 区外那一下必须把账清掉，不只是不数：留着的话，数到 2 之后移进区里按第三下，
+        // 中间隔了多少别处的点击都不影响——串早就断了。
+        if (_visibility.Visibility != ReadingVisibility.Hidden || !IsInsideSummonRect(x, y))
+        {
+            _summonClicks.Reset();
+            return false;
+        }
 
-        _lastClickTicks = now;
-        _lastClickPoint = new Point32 { X = x, Y = y };
+        var clicks = _summonClicks.Record(
+            Environment.TickCount64, x, y, _doubleClickMs, _doubleClickRadiusX, _doubleClickRadiusY);
 
-        if (!isDoubleClick || _visibility.Visibility != ReadingVisibility.Hidden)
+        // 两下以内的连点不动：唤出留给第三下。
+        if (clicks < 3)
         {
             return false;
         }
 
-        if (!IsInsideSummonRect(x, y))
-        {
-            return false;
-        }
-
-        _lastClickTicks = 0;
+        _summonClicks.Reset();
         Summon(alsoReading: true);
         _swallowNextUp = true;
         return true;
@@ -1032,8 +1042,8 @@ internal sealed class AppHost : IDisposable
     // ---- 显隐 ----
 
     /// <param name="alsoReading">
-    /// 双击召唤时为真：语义是"我要看阅读页"。管理窗开着时默认是把阅读窗让开的，
-    /// 但双击属于明确要求，所以除了把管理窗提到前面，也把阅读窗显示出来。
+    /// 三击召唤时为真：语义是"我要看阅读页"。管理窗开着时默认是把阅读窗让开的，
+    /// 但三击属于明确要求，所以除了把管理窗提到前面，也把阅读窗显示出来。
     /// 单实例信号为假——那一次只是想找回丢失的管理窗，不该顺带把阅读窗翻出来。
     /// </param>
     public void Summon(bool alsoReading = false)
@@ -1053,7 +1063,7 @@ internal sealed class AppHost : IDisposable
             {
                 // 明确要看阅读页，就不再受"管理窗开着"那条挂起约束——
                 // 那条挂起是为常显（调色）场景准备的：别让阅读页在调色时自己溜走。
-                // 这里是双击叫出来的，鼠标移开就该照常隐藏。
+                // 这里是三击叫出来的，鼠标移开就该照常隐藏。
                 // 顺序要紧：先解除挂起再唤起，否则 Summoned 之后仍被挂起压着。
                 _visibility.Resume(HideSuspendReason.ManageWindowOpen, IsCursorInsideReadingWindow());
 
@@ -1234,7 +1244,7 @@ internal sealed class AppHost : IDisposable
         // 默认把阅读窗让开：两个窗口叠着容易看错、也挡着设置。
         // 但"常显阅读页"打开时保留它——调外观需要一边改一边看效果。
         // 收起来就不再自动还原：阅读窗只认两种出现时机——刚启动时显示、
-        // 以及双击唤醒。它是伪装面，自己冒出来反而会打扰你正在做的事。
+        // 以及三击唤醒。它是伪装面，自己冒出来反而会打扰你正在做的事。
         if (!_config.Behavior.KeepReadingVisible && _visibility.Visibility != ReadingVisibility.Hidden)
         {
             _visibility.ForceHide();

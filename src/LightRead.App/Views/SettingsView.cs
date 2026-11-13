@@ -323,7 +323,7 @@ internal sealed class SettingsView : Grid
         permissions.Children.Add(applyNow);
 
         permissions.Children.Add(Hint("勾选后，启动时会以管理员身份重新启动自己（弹一次 UAC）。"));
-        permissions.Children.Add(Hint("用来盖住以管理员身份运行的程序——比如提权运行的游戏：权限比它低时，阅读页唤出来也会被压在它下面、抢不到前台，看起来就是「双击唤出失效」。平时不需要开。"));
+        permissions.Children.Add(Hint("用来盖住以管理员身份运行的程序——比如提权运行的游戏：权限比它低时，阅读页唤出来也会被压在它下面、抢不到前台，看起来就是「三击唤出失效」。平时不需要开。"));
         permissions.Children.Add(elevationNote);
         page.Children.Add(Card(permissions));
 

@@ -48,6 +48,9 @@ internal static class NativeMethods
     public const int WmRButtonDown = 0x0204;
     public const int WmMouseWheel = 0x020A;
 
+    /// <summary>系统的双击判定半径（像素），横纵各自一个。SM_CXDOUBLECLK = 36，SM_CYDOUBLECLK = 37。</summary>
+    public const int SmCxDoubleClk = 36;
+    public const int SmCyDoubleClk = 37;
     public const int VkControl = 0x11;
 
     /// <summary>GetAncestor 的 GA_ROOT：从命中到的子窗口往回到顶层窗口。</summary>
@@ -123,6 +126,13 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
 
+    /// <summary>系统的双击判定间隔（毫秒）。连击该按它来判，而不是自己写一个常数。</summary>
+    [DllImport("user32.dll")]
+    public static extern uint GetDoubleClickTime();
+
+    /// <summary>系统的双击判定半径（像素），横纵各自一个。SM_CXDOUBLECLK = 36，SM_CYDOUBLECLK = 37。</summary>
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int index);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
 

@@ -483,7 +483,7 @@ internal sealed class ReadingWindow : Window
         _toast.HorizontalAlignment = HorizontalAlignment.Center;
         _toast.VerticalAlignment = VerticalAlignment.Bottom;
         _toast.Margin = new Thickness(0, 0, 0, 28);
-        // 这一页上左键翻下一页、右键翻上一页、双击还管显隐——提示不能把点击吃掉。
+        // 这一页上左键翻下一页、右键翻上一页、三击还管显隐——提示不能把点击吃掉。
         _toast.IsHitTestVisible = false;
         _toast.Visibility = Visibility.Collapsed;
         _toastTimer.Tick += (_, _) =>
@@ -613,7 +613,7 @@ internal sealed class ReadingWindow : Window
                    移动　任意位置按住并拖动即移动窗口。
                    缩放　拖动窗口边缘为系统原生缩放，支持贴边吸附。
 
-                   自动隐藏　鼠标移出窗口即隐藏；在消失位置双击可重新唤出。
+                   自动隐藏　鼠标移出窗口即隐藏；在消失位置三击可重新唤出。
                    快捷键　总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。
                    其余配置　配色、字号、行距、字距、页边距与全部快捷键均在设置页。
                    """,

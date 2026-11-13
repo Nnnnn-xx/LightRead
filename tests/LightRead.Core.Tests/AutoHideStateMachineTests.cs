@@ -81,7 +81,7 @@ public class AutoHideStateMachineTests
     }
 
     [Fact]
-    public void 总开关重新打开时仍然保持隐藏_需要双击才出现()
+    public void 总开关重新打开时仍然保持隐藏_需要三击才出现()
     {
         var machine = Started();
         machine.SetMasterSwitch(false);
