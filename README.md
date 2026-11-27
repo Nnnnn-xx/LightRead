@@ -6,7 +6,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/cangming99/LightRead/releases) 下载，两个包任选其一：
+从 [Releases](https://github.com/Nnnnn-xx/LightRead/releases) 下载，两个包任选其一：
 
 | 文件 | 需要先装什么 |
 |---|---|
