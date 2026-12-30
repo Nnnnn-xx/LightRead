@@ -464,6 +464,7 @@ internal sealed class ManageWindow : Window
     private readonly TextBlock _serverLabel = new();
     private readonly Border _serverBackdrop = new();
     private readonly Border _serverPanel = new();
+    private readonly Grid _helpOverlay = new();
     private readonly TextBlock _serverDetail = new();
     private readonly TextBox _serverAddress = new();
     private readonly TextBlock _serverError = new();
@@ -521,10 +522,19 @@ internal sealed class ManageWindow : Window
         Closing += OnClosing;
         KeyDown += (_, e) =>
         {
-            if (e.Key == System.Windows.Input.Key.Escape)
+            if (e.Key != System.Windows.Input.Key.Escape)
             {
-                _host.CloseManage();
+                return;
             }
+
+            if (_helpOverlay.Visibility == Visibility.Visible)
+            {
+                CloseHelp();
+                e.Handled = true;
+                return;
+            }
+
+            _host.CloseManage();
         };
 
         Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(StylesXaml));
@@ -684,6 +694,18 @@ internal sealed class ManageWindow : Window
         grid.Children.Add(_serverBackdrop);
         grid.Children.Add(serverPanel);
 
+        // 操作说明：盖在整个管理窗上的模态卡片，由侧栏底部的「?」打开。
+        _helpOverlay.Visibility = Visibility.Collapsed;
+        _helpOverlay.Background = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0));
+        Grid.SetColumnSpan(_helpOverlay, 2);
+        _helpOverlay.MouseDown += (_, e) =>
+        {
+            e.Handled = true;
+            CloseHelp();
+        };
+        _helpOverlay.Children.Add(BuildHelpCard());
+        grid.Children.Add(_helpOverlay);
+
         return grid;
     }
 
@@ -731,7 +753,30 @@ internal sealed class ManageWindow : Window
         sidebar.Children.Add(nav);
 
         var footer = new StackPanel { Margin = new Thickness(12, 0, 12, 14) };
-        footer.Children.Add(_serverBadge);
+
+        var serverRow = new Grid();
+        serverRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        serverRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_serverBadge, 0);
+        serverRow.Children.Add(_serverBadge);
+
+        var help = new Button
+        {
+            Content = "?",
+            Tag = "ghost",
+            Width = 30,
+            Height = 30,
+            MinHeight = 0,
+            Padding = new Thickness(0),
+            BorderThickness = new Thickness(0),
+            FontSize = 13,
+            ToolTip = "操作说明",
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        help.Click += (_, _) => OpenHelp();
+        Grid.SetColumn(help, 1);
+        serverRow.Children.Add(help);
+        footer.Children.Add(serverRow);
 
         var exit = new Button
         {
@@ -1006,6 +1051,124 @@ internal sealed class ManageWindow : Window
         _host.RememberGeometry();
         _host.CloseManage();
     }
+
+    // ---- 操作说明 ----
+
+    private FrameworkElement BuildHelpCard()
+    {
+        var card = new Border
+        {
+            Width = 540,
+            MaxHeight = 540,
+            Padding = new Thickness(22, 18, 22, 20),
+            Background = _palette.Surface,
+            BorderBrush = _palette.Border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                BlurRadius = 28,
+                ShadowDepth = 8,
+                Direction = 270,
+                Opacity = 0.22,
+                Color = Colors.Black,
+            },
+        };
+        card.MouseDown += (_, e) => e.Handled = true;
+
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var header = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new TextBlock
+        {
+            Text = "操作说明",
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _palette.StrongText,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var close = new Button
+        {
+            Content = "关闭",
+            Tag = "ghost",
+            MinHeight = 0,
+            Padding = new Thickness(10, 4, 10, 4),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+        };
+        close.Click += (_, _) => CloseHelp();
+        Grid.SetColumn(close, 1);
+        header.Children.Add(close);
+        Grid.SetRow(header, 0);
+        layout.Children.Add(header);
+
+        var panel = new StackPanel();
+
+        void AddRow(string label, string desc)
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var name = new TextBlock
+            {
+                Text = label,
+                Foreground = _palette.DimText,
+                FontSize = 12,
+                LineHeight = 21,
+            };
+            Grid.SetColumn(name, 0);
+            row.Children.Add(name);
+
+            var detail = new TextBlock
+            {
+                Text = desc,
+                Foreground = _palette.Text,
+                FontSize = 13,
+                LineHeight = 21,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            Grid.SetColumn(detail, 1);
+            row.Children.Add(detail);
+            panel.Children.Add(row);
+        }
+
+        AddRow("翻页", "左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。");
+        AddRow("页脚", "左边显示 web 服务端状态（已连接 / 已断开 / 未配置 / 检测中），右边是本章与全书进度；可在设置页整行关闭。");
+        AddRow("菜单", "按 M 开合（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。");
+        AddRow("目录", "目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。");
+        AddRow("移动", "任意位置按住并拖动即移动窗口。");
+        AddRow("缩放", "拖动窗口边缘为系统原生缩放，支持贴边吸附。");
+        AddRow("自动隐藏", "鼠标移出窗口即隐藏；在消失位置三击可重新唤出。");
+        AddRow("快捷键", "总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。");
+        AddRow("其余配置", "配色、字号、行距、字距、页边距与全部快捷键均在设置页。");
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = panel,
+        };
+        Grid.SetRow(scroll, 1);
+        layout.Children.Add(scroll);
+
+        card.Child = layout;
+        return card;
+    }
+
+    private void OpenHelp()
+    {
+        CloseServerPanel();
+        _helpOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void CloseHelp() => _helpOverlay.Visibility = Visibility.Collapsed;
 
     // ---- 服务端徽章与面板 ----
 

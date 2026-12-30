@@ -281,8 +281,6 @@ public sealed record BehaviorConfig
     /// </summary>
     public bool RunAsAdministrator { get; init; }
 
-    public bool HasSeenOnboarding { get; init; }
-
     /// <summary>
     /// 按书籍地址记的目录规则指定（规则号）。没记就是「交回自动挑选」——
     /// 和阅读记录里的 positions 一样按书籍地址索引，本地书用它的合成标识当键。

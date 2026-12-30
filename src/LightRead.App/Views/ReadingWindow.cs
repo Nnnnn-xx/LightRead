@@ -54,10 +54,6 @@ internal sealed class ReadingWindow : Window
     private readonly TextBlock _footerProgress = new();
     private readonly Grid _hubOverlay = new();
     private readonly TextBlock _hubTitle = new();
-    private readonly Grid _onboarding = new();
-    private readonly SolidColorBrush _onboardingBack = new();
-    private readonly SolidColorBrush _onboardingText = new();
-    private readonly SolidColorBrush _onboardingDim = new();
     private readonly SolidColorBrush _messageBack = new();
     private readonly SolidColorBrush _messageBorder = new();
     private readonly SolidColorBrush _messageTextBrush = new();
@@ -82,15 +78,14 @@ internal sealed class ReadingWindow : Window
     private bool _dragArmed;
     private bool _dragFired;
     private bool _hubOpen;
-    private bool _onboardingOpen;
     private bool _overlayConsumedClick;
     private bool _chaptersOpen;
 
     /// <summary>
-    /// 有东西盖在正文上：书架菜单、引导页、章节列表。这些浮层自己吃滚轮，
+    /// 有东西盖在正文上：书架菜单、章节列表。这些浮层自己吃滚轮，
     /// 全局钩子那条路要知道，否则按住 Ctrl 滚章节列表会变成改字号。
     /// </summary>
-    public bool IsOverlayOpen => _hubOpen || _onboardingOpen || _chaptersOpen;
+    public bool IsOverlayOpen => _hubOpen || _chaptersOpen;
 
     /// <summary>Ctrl+滚轮改字号攒的增量：触控板一格会给好几次小 Delta（见 FontZoom.NotchStep）。</summary>
     private double _wheelFontAccum;
@@ -275,11 +270,6 @@ internal sealed class ReadingWindow : Window
         _retry.Foreground = foregroundBrush;
         _openShelf.Foreground = foregroundBrush;
 
-        _onboardingBack.Color = background;
-        _onboardingText.Color = foregroundColor;
-        _onboardingDim.Color = Blend(background, foregroundColor, 0.62);
-        _onboarding.Background = _onboardingBack;
-
         // 置顶也跟着设置走：直接在构造里写死 true 的话，关掉设置也会是置顶。
         Topmost = _host.Behavior.AlwaysOnTop;
 
@@ -414,20 +404,6 @@ internal sealed class ReadingWindow : Window
         _toastText.Text = text;
         _toast.Visibility = Visibility.Visible;
         _toastTimer.Start();
-    }
-
-    public void MaybeShowOnboarding()
-    {
-        if (!_host.Behavior.HasSeenOnboarding && _host.Session.HasBook)
-        {
-            ShowOnboarding();
-        }
-    }
-
-    public void ShowOnboarding()
-    {
-        _onboardingOpen = true;
-        _onboarding.Visibility = Visibility.Visible;
     }
 
     private string BuildFooterText()
@@ -565,7 +541,6 @@ internal sealed class ReadingWindow : Window
         _root.Children.Add(_toast);
 
         _root.Children.Add(BuildHubMenu());
-        _root.Children.Add(BuildOnboarding());
         _root.Children.Add(_chapters);
 
         Content = _root;
@@ -657,105 +632,6 @@ internal sealed class ReadingWindow : Window
         }
 
         return button;
-    }
-
-    private UIElement BuildOnboarding()
-    {
-        _onboarding.Background = _onboardingBack;
-        _onboarding.Visibility = Visibility.Collapsed;
-        _onboarding.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            _overlayConsumedClick = true;
-            _onboardingOpen = false;
-            _onboarding.Visibility = Visibility.Collapsed;
-            _host.MarkOnboardingSeen();
-        };
-
-        _onboarding.MouseRightButtonDown += (_, e) => e.Handled = true;
-
-        var panel = new StackPanel
-        {
-            MaxWidth = 560,
-            VerticalAlignment = VerticalAlignment.Top,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(24, 20, 24, 24),
-        };
-
-        panel.Children.Add(new TextBlock
-        {
-            Text = "操作说明",
-            Foreground = _onboardingText,
-            FontSize = 16,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 2),
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = "点击任意处关闭",
-            Foreground = _onboardingDim,
-            FontSize = 12,
-            Margin = new Thickness(0, 0, 0, 14),
-        });
-        panel.Children.Add(new Border
-        {
-            Height = 1,
-            Background = _onboardingDim,
-            Opacity = 0.35,
-            Margin = new Thickness(0, 0, 0, 14),
-        });
-
-        void AddRow(string label, string desc)
-        {
-            var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var name = new TextBlock
-            {
-                Text = label,
-                Foreground = _onboardingDim,
-                FontSize = 12,
-                LineHeight = 21,
-            };
-            Grid.SetColumn(name, 0);
-            row.Children.Add(name);
-
-            var detail = new TextBlock
-            {
-                Text = desc,
-                Foreground = _onboardingText,
-                FontSize = 13,
-                LineHeight = 21,
-                TextWrapping = TextWrapping.Wrap,
-            };
-            Grid.SetColumn(detail, 1);
-            row.Children.Add(detail);
-            panel.Children.Add(row);
-        }
-
-        AddRow("翻页", "左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。");
-        AddRow("页脚", "左边显示 web 服务端状态（已连接 / 已断开 / 未配置 / 检测中），右边是本章与全书进度；可在设置页整行关闭。");
-        AddRow("菜单", "按 M 开合（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。");
-        AddRow("目录", "目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。");
-        AddRow("移动", "任意位置按住并拖动即移动窗口。");
-        AddRow("缩放", "拖动窗口边缘为系统原生缩放，支持贴边吸附。");
-        AddRow("自动隐藏", "鼠标移出窗口即隐藏；在消失位置三击可重新唤出。");
-        AddRow("快捷键", "总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。");
-        AddRow("其余配置", "配色、字号、行距、字距、页边距与全部快捷键均在设置页。");
-
-        // 默认阅读窗只有 420×320，九行说明放不下——放进可滚动区域，别让下半截直接消失。
-        var scroll = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Background = Brushes.Transparent,
-        };
-        scroll.Content = panel;
-        _onboarding.Children.Add(scroll);
-        return _onboarding;
     }
 
     /// <summary>窗口背景色转成 COLORREF（0x00BBGGRR），DWM 的接口要这个格式。</summary>
@@ -935,7 +811,7 @@ internal sealed class ReadingWindow : Window
         _dragFired = false;
 
         // 拖动以位移判定：超过阈值算拖动，没超过就算单击（页脚与正文同规则）。
-        if (!_hubOpen && !_onboardingOpen && !_chaptersOpen)
+        if (!_hubOpen && !_chaptersOpen)
         {
             _dragArmed = true;
             _dragOrigin = e.GetPosition(_root);
@@ -995,7 +871,7 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
-        if (_hubOpen || _onboardingOpen || _chaptersOpen)
+        if (_hubOpen || _chaptersOpen)
         {
             return;
         }
@@ -1013,7 +889,7 @@ internal sealed class ReadingWindow : Window
             return;
         }
 
-        if (_hubOpen || _onboardingOpen || _chaptersOpen)
+        if (_hubOpen || _chaptersOpen)
         {
             return;
         }
@@ -1025,8 +901,8 @@ internal sealed class ReadingWindow : Window
 
     private void OnRootMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        // 菜单与引导页盖在正文上时，滚轮不该把背后的书翻页。
-        if (_chaptersOpen || _hubOpen || _onboardingOpen)
+        // 菜单与章节列表盖在正文上时，滚轮不该把背后的书翻页。
+        if (_chaptersOpen || _hubOpen)
         {
             return;
         }

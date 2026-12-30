@@ -1749,7 +1749,6 @@ internal sealed class AppHost : IDisposable
         _visibility.Summoned();
         SyncVisibility();
         _reading?.RenderPage();
-        _reading?.MaybeShowOnboarding();
     }
 
     /// <summary>
@@ -2455,18 +2454,6 @@ internal sealed class AppHost : IDisposable
             LegadoPosition.ToServer(rawChapterText, chapterTitle, anchor.ChapterPos),
             stamp,
             chapterTitle);
-
-    public void MarkOnboardingSeen()
-    {
-        if (_config.Behavior.HasSeenOnboarding)
-        {
-            return;
-        }
-
-        UpdateBehavior(_config.Behavior with { HasSeenOnboarding = true });
-    }
-
-    public void ReplayOnboarding() => _reading?.ShowOnboarding();
 
     // ---- 给管理窗用的取数口子 ----
 

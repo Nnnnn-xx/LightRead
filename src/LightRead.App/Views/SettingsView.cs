@@ -343,14 +343,6 @@ internal sealed class SettingsView : Grid
         page.Children.Add(Card(permissions));
 
         var misc = Group("其他");
-        var row = Row("操作引导");
-        row.Children.Add(Small("重新查看", () =>
-        {
-            _host.CloseManage();
-            _host.ReplayOnboarding();
-            _host.Summon(alsoReading: true);
-        }));
-        misc.Children.Add(row);
         misc.Children.Add(Hint($"配置文件：{_host.ConfigPath}"));
         misc.Children.Add(Hint($"阅读记录：{_host.ProgressPath}"));
         page.Children.Add(Card(misc));
