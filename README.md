@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="LightRead — 融进背景的 Windows 桌面阅读器">
+  <img src="./assets/readme/hero.svg?v=2" width="100%" alt="LightRead — 融进背景的 Windows 桌面阅读器">
 </p>
 
 LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / epub，或局域网中的 Legado Web 服务。阅读界面伪装为屏幕背景的一部分，可随时隐藏与唤起。
@@ -26,7 +26,7 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
 <p align="center"><sub>界面截图，书目为示例数据</sub></p>
 
 <p align="center">
-  <img src="./assets/readme/flow.svg" width="100%" alt="显示、鼠标移开自动隐藏、原位三击唤回的三步示意">
+  <img src="./assets/readme/flow.svg?v=2" width="100%" alt="显示、鼠标移开自动隐藏、原位三击唤回的三步示意">
 </p>
 
 ## 快速上手
