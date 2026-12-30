@@ -54,6 +54,7 @@ internal sealed class ReadingWindow : Window
     private readonly TextBlock _footerProgress = new();
     private readonly Grid _hubOverlay = new();
     private readonly TextBlock _hubTitle = new();
+    private readonly Border _hubDivider = new();
     private readonly SolidColorBrush _messageBack = new();
     private readonly SolidColorBrush _messageBorder = new();
     private readonly SolidColorBrush _messageTextBrush = new();
@@ -200,6 +201,7 @@ internal sealed class ReadingWindow : Window
         var foregroundColor = ScreenColor.FromHex(profile.Foreground, Colors.Gainsboro);
         _hubOverlay.Background = new SolidColorBrush(background);
         _hubTitle.Foreground = new SolidColorBrush(foregroundColor);
+        _hubDivider.Background = new SolidColorBrush(Blend(background, foregroundColor, 0.16));
 
         // 菜单与标题跟着外观配置：字体、颜色取自当前方案。
         var fontFamily = new FontFamily(profile.FontFamily);
@@ -236,6 +238,7 @@ internal sealed class ReadingWindow : Window
         var ghostTemplate = (ControlTemplate)XamlReader.Parse(
             HubGhostSource
                 .Replace("__BG__", ScreenColor.ToHex(background))
+                .Replace("__BORDER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.18)))
                 .Replace("__HOVER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.12)))
                 .Replace("__PRESS__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.20))));
 
@@ -587,10 +590,16 @@ internal sealed class ReadingWindow : Window
 
         // 进度同步另起一行：上面那四个是「去哪儿」，这两个是「跟服务端对一下进度」。
         // 结果都走 ShowMessage 那一行——阅读页只有那一个说话的地方。
+        // 中间用一条发丝线把两组分开，次要动作保持有边框、只是更淡。
+        _hubDivider.Height = 1;
+        _hubDivider.Width = 200;
+        _hubDivider.HorizontalAlignment = HorizontalAlignment.Center;
+        _hubDivider.Margin = new Thickness(0, 14, 0, 10);
+        stack.Children.Add(_hubDivider);
+
         var progressButtons = new WrapPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 10, 0, 0),
         };
         progressButtons.Children.Add(HubButton("拉取进度", () => _ = _host.PullProgressAsync(), ghost: true));
         progressButtons.Children.Add(HubButton("上传进度", () => _ = _host.PushProgressAsync(), ghost: true));
@@ -666,12 +675,13 @@ internal sealed class ReadingWindow : Window
         </ControlTemplate>
         """;
 
-    /// <summary>次要动作的模板：无边框，只在悬停/按下时浮出底色。</summary>
+    /// <summary>次要动作的模板：发丝描边比主按钮更淡，悬停/按下时浮出底色。</summary>
     private const string HubGhostSource = """
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                          TargetType="Button">
-          <Border x:Name="Bd" CornerRadius="8" Background="__BG__">
+          <Border x:Name="Bd" CornerRadius="8"
+                  Background="__BG__" BorderBrush="__BORDER__" BorderThickness="1">
             <ContentPresenter Margin="{TemplateBinding Padding}"
                               HorizontalAlignment="Center"
                               VerticalAlignment="Center" />
