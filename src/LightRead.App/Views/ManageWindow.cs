@@ -12,11 +12,11 @@ using LightRead.Core.Config;
 namespace LightRead.App.Views;
 
 /// <summary>
-/// 管理窗：装书架页和设置页。带系统原生边框，可以拖、可以调大小、有最小化按钮，
+/// 管理窗：左侧导航（书架 / 设置），右侧内容区。带系统原生缩放能力，
 /// 但它不进任务栏、不进 Alt+Tab、不被录屏捕获；也不参与自动隐藏——鼠标移开不消失。
 ///
 /// 配色与阅读窗完全无关——这里是"正经干活"的地方，不该跟着伪装走。
-/// 浅色 / 深色 / 跟随系统三档，默认跟随系统。
+/// 整体是单色的：浅色 / 深色 / 跟随系统三档，默认跟随系统。
 ///
 /// 置顶是关掉的：它不该浮在编辑器或浏览器上面。代价是阅读窗（还置顶着）会盖住它，
 /// 所以打开管理窗时由 AppHost 把阅读窗临时降下来。
@@ -25,7 +25,9 @@ internal sealed class ManageWindow : Window
 {
     private const int WmSettingChange = 0x001A;
 
-    private const double TitleBarHeight = 40;
+    private const double TitleBarHeight = 44;
+
+    private const double SidebarWidth = 216;
 
     /// <summary>
     /// 隐式样式与控件模板。里面的颜色一律走 DynamicResource：
@@ -40,50 +42,60 @@ internal sealed class ManageWindow : Window
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
           </Style>
 
+          <Style TargetType="ToolTip">
+            <Setter Property="Foreground" Value="{DynamicResource Manage.AccentText}" />
+            <Setter Property="Background" Value="{DynamicResource Manage.Accent}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                  <Border CornerRadius="6"
+                          Background="{TemplateBinding Background}"
+                          Padding="{TemplateBinding Padding}">
+                    <ContentPresenter />
+                  </Border>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+
           <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <!-- 行高向输入框看齐。开关本体高 20，但排版卡片里它和 29 高的输入框
-                 同处一列，不撑一下行高就会明显矮一截。 -->
-            <Setter Property="MinHeight" Value="28" />
-            <!-- 药丸之外也是可点区域，光标给个提示，否则很容易只当它是个图标。 -->
+            <Setter Property="MinHeight" Value="32" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
                   <StackPanel Orientation="Horizontal" Background="Transparent">
-                    <!-- 胶囊轨道。开关本体高 20：比复选框那种 16 的小方框更能站住
-                         一个 29 高的输入框，也不用把一个方框描得又粗又黑。
-                         关态不描边，底色得自己立住：SwitchOff 这颗中性灰在白卡片上
-                         看得见，也不像输入框那样靠一圈边框才成立。 -->
+                    <!-- 胶囊开关：开＝实心 Accent，关＝中性灰轨道。 -->
                     <Border x:Name="Track"
-                            Width="36" Height="20" CornerRadius="10"
+                            Width="38" Height="22" CornerRadius="11"
                             Background="{DynamicResource Manage.SwitchOff}"
                             VerticalAlignment="Center">
-                      <!-- 滑块。位置和颜色同时表示状态：关是左边一颗灰的（叠在空轨道上），
-                           开是右边一颗深的（叠在绿轨道上）。深色滑块在两档里都成立：
-                           浅色下是近黑，深色下是近白。 -->
                       <Border x:Name="Knob"
                               Width="16" Height="16" CornerRadius="8"
-                              Background="{DynamicResource Manage.DimText}"
+                              Background="{DynamicResource Manage.SwitchKnob}"
                               HorizontalAlignment="Left"
                               VerticalAlignment="Center"
                               Margin="3,0,0,0" />
                     </Border>
-                    <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                    <ContentPresenter Margin="10,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True" />
                   </StackPanel>
                   <ControlTemplate.Triggers>
-                    <!-- 悬停写在前面：同一个属性上后写的触发器赢。提示落在滑块上：
-                         关态那颗灰的会变成开态的深色，等于预览一下"打开"；
-                         开态本来就是这个色，所以悬停不再变化。 -->
-                    <Trigger Property="IsMouseOver" Value="True">
-                      <Setter TargetName="Knob" Property="Background" Value="{DynamicResource Manage.Text}" />
-                    </Trigger>
                     <Trigger Property="IsChecked" Value="True">
                       <Setter TargetName="Track" Property="Background" Value="{DynamicResource Manage.SwitchOn}" />
-                      <Setter TargetName="Knob" Property="Background" Value="{DynamicResource Manage.Text}" />
+                      <Setter TargetName="Knob" Property="Background" Value="{DynamicResource Manage.SwitchKnobOn}" />
                       <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
                       <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0" />
+                    </Trigger>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="Track" Property="Opacity" Value="0.86" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter Property="Opacity" Value="0.45" />
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -107,38 +119,153 @@ internal sealed class ManageWindow : Window
             <Setter Property="Background" Value="{DynamicResource Manage.Surface}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Manage.Border}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="12,5" />
-            <!-- 显式声明默认居中：模板现在接的是这两个属性，
-                 若不声明就会退回 HorizontalAlignment.Left，
-                 最小化/关闭那种固定尺寸、靠居中的图标按钮会贴到左边。
-                 需要整行左对齐的地方（书架卡片）自己覆盖成 Stretch。 -->
+            <Setter Property="Padding" Value="14,7" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="Button">
                   <Border x:Name="Bd"
-                          CornerRadius="7"
+                          CornerRadius="8"
                           Background="{TemplateBinding Background}"
                           BorderBrush="{TemplateBinding BorderBrush}"
                           BorderThickness="{TemplateBinding BorderThickness}">
-                    <!-- 必须接模板父级的对齐属性：写死 Center 的话，
-                         书架卡片那种"整行左对齐"的用法就永远失效，内容会被居中。 -->
                     <ContentPresenter Margin="{TemplateBinding Padding}"
                                       HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
-                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Input}" />
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
                     </Trigger>
                     <Trigger Property="IsPressed" Value="True">
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter Property="Opacity" Value="0.45" />
+                    </Trigger>
+
+                    <!-- 主操作：实心黑（深色下为白），全界面唯一的强填充。 -->
+                    <Trigger Property="Tag" Value="primary">
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.AccentText}" />
                       <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Accent}" />
+                      <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.Accent}" />
                     </Trigger>
                     <MultiTrigger>
                       <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="primary" />
                         <Condition Property="IsMouseOver" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Accent}" />
+                      <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
+                    </MultiTrigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="primary" />
+                        <Condition Property="IsPressed" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Accent}" />
+                      <Setter TargetName="Bd" Property="Opacity" Value="0.76" />
+                    </MultiTrigger>
+
+                    <!-- 幽灵按钮：无边框无底色，悬停才浮现。 -->
+                    <Trigger Property="Tag" Value="ghost">
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.DimText}" />
+                      <Setter TargetName="Bd" Property="Background" Value="Transparent" />
+                      <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
+                    </Trigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="ghost" />
+                        <Condition Property="IsMouseOver" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
+                    </MultiTrigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="ghost" />
+                        <Condition Property="IsPressed" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
+                    </MultiTrigger>
+
+                    <!-- 侧栏导航项：整行左对齐，无边框。选中态由代码直接设 Background。 -->
+                    <Trigger Property="Tag" Value="nav">
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
+                      <Setter Property="HorizontalContentAlignment" Value="Left" />
+                      <Setter TargetName="Bd" Property="Background" Value="Transparent" />
+                      <Setter TargetName="Bd" Property="BorderBrush" Value="Transparent" />
+                    </Trigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="nav" />
+                        <Condition Property="IsMouseOver" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
+                    </MultiTrigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="nav" />
+                        <Condition Property="IsPressed" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
+                    </MultiTrigger>
+
+                    <!-- 设置页标签：文字按钮，选中态由代码加粗并点亮下划线。 -->
+                    <Trigger Property="Tag" Value="tab">
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.DimText}" />
+                      <Setter Property="Background" Value="Transparent" />
+                      <Setter Property="BorderThickness" Value="0" />
+                      <Setter Property="MinHeight" Value="0" />
+                    </Trigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="tab" />
+                        <Condition Property="IsMouseOver" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
+                    </MultiTrigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="tab" />
+                        <Condition Property="IsPressed" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
+                    </MultiTrigger>
+                    <Trigger Property="Tag" Value="tab-selected">
+                      <Setter Property="Foreground" Value="{DynamicResource Manage.StrongText}" />
+                      <Setter Property="FontWeight" Value="SemiBold" />
+                      <Setter Property="Background" Value="Transparent" />
+                      <Setter Property="BorderThickness" Value="0" />
+                      <Setter Property="MinHeight" Value="0" />
+                    </Trigger>
+
+                    <!-- 书架卡片：悬停时描边收紧，给整行一点可点的反馈。 -->
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="card" />
+                        <Condition Property="IsMouseOver" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
+                      <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.DimText}" />
+                    </MultiTrigger>
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
+                        <Condition Property="Tag" Value="card" />
+                        <Condition Property="IsPressed" Value="True" />
+                      </MultiTrigger.Conditions>
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
+                    </MultiTrigger>
+
+                    <!-- 关闭按钮：悬停给一层克制的红底。 -->
+                    <MultiTrigger>
+                      <MultiTrigger.Conditions>
                         <Condition Property="Tag" Value="close" />
+                        <Condition Property="IsMouseOver" Value="True" />
                       </MultiTrigger.Conditions>
                       <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.ErrorSurface}" />
                     </MultiTrigger>
@@ -153,24 +280,33 @@ internal sealed class ManageWindow : Window
             <Setter Property="Background" Value="{DynamicResource Manage.Input}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Manage.Border}" />
             <Setter Property="CaretBrush" Value="{DynamicResource Manage.Text}" />
-            <Setter Property="Padding" Value="8,5" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource Manage.Accent}" />
+            <Setter Property="SelectionOpacity" Value="0.22" />
+            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
                   <Border x:Name="Bd"
-                          CornerRadius="7"
+                          CornerRadius="8"
                           Background="{TemplateBinding Background}"
                           BorderBrush="{TemplateBinding BorderBrush}"
                           BorderThickness="1">
                     <!-- 不在这里接 Padding：TextBoxBase 已经把 Padding 传给内容宿主了，
-                         再接一次就是上下各叠两倍（实测 39 高，比同一个卡片里的下拉框高出 12），
-                         整张卡片就出现三种控件高度。让它只吃一次 → 29 高，与下拉框齐平。 -->
+                         再接一次就是上下各叠两倍，整张卡片会出现好几种控件高度。 -->
                     <ScrollViewer x:Name="PART_ContentHost"
                                   VerticalAlignment="Center" />
                   </Border>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Trigger Property="IsMouseOver" Value="True">
                       <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.DimText}" />
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                      <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.Accent}" />
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False">
+                      <Setter Property="Opacity" Value="0.5" />
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -186,8 +322,9 @@ internal sealed class ManageWindow : Window
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
             <Setter Property="Background" Value="{DynamicResource Manage.Input}" />
             <Setter Property="BorderBrush" Value="{DynamicResource Manage.Border}" />
-            <!-- 竖直 6 而不是 5：下拉框与输入框并排，两者得一样高（都是 29）。 -->
-            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="12,6" />
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBox">
@@ -200,14 +337,14 @@ internal sealed class ManageWindow : Window
                                   IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                       <ToggleButton.Template>
                         <ControlTemplate TargetType="ToggleButton">
-                          <Border x:Name="Bd" CornerRadius="7"
+                          <Border x:Name="Bd" CornerRadius="8"
                                   Background="{TemplateBinding Background}"
                                   BorderBrush="{TemplateBinding BorderBrush}"
                                   BorderThickness="1">
-                            <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
-                                  Data="M 0 0 L 4.5 4.5 L 9 0"
+                            <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0"
+                                  Data="M 0 0 L 4 4 L 8 0"
                                   Stroke="{DynamicResource Manage.DimText}"
-                                  StrokeThickness="1.6"
+                                  StrokeThickness="1.5"
                                   StrokeStartLineCap="Round"
                                   StrokeEndLineCap="Round"
                                   Stretch="None" />
@@ -215,6 +352,9 @@ internal sealed class ManageWindow : Window
                           <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                               <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.DimText}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Manage.Accent}" />
                             </Trigger>
                           </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -233,15 +373,19 @@ internal sealed class ManageWindow : Window
                            PopupAnimation="Fade"
                            Placement="Bottom"
                            IsOpen="{TemplateBinding IsDropDownOpen}">
-                      <Border Margin="0,3,0,0"
+                      <Border Margin="0,4,0,0"
                               MinWidth="{TemplateBinding ActualWidth}"
                               MaxHeight="{TemplateBinding MaxDropDownHeight}"
-                              CornerRadius="7"
+                              CornerRadius="10"
                               Background="{DynamicResource Manage.Surface}"
                               BorderBrush="{DynamicResource Manage.Border}"
                               BorderThickness="1">
+                        <Border.Effect>
+                          <DropShadowEffect BlurRadius="20" ShadowDepth="4" Direction="270"
+                                            Opacity="0.16" Color="Black" />
+                        </Border.Effect>
                         <ScrollViewer>
-                          <ItemsPresenter />
+                          <ItemsPresenter Margin="4" />
                         </ScrollViewer>
                       </Border>
                     </Popup>
@@ -254,29 +398,30 @@ internal sealed class ManageWindow : Window
           <!-- 下拉项也自绘：默认高亮是浅蓝底，深色下同样看不清 -->
           <Style TargetType="ComboBoxItem">
             <Setter Property="Foreground" Value="{DynamicResource Manage.Text}" />
-            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Padding" Value="10,6" />
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
-                  <Border x:Name="Bd" Background="Transparent" CornerRadius="5"
+                  <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
                           Margin="2,1" Padding="{TemplateBinding Padding}">
                     <ContentPresenter />
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsHighlighted" Value="True">
-                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Input}" />
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Hover}" />
                     </Trigger>
                     <Trigger Property="IsSelected" Value="True">
-                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.Accent}" />
+                      <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Manage.CurrentChapter}" />
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Setter.Value>
             </Setter>
           </Style>
+
           <!-- 细滚动条：系统默认那条浅色滚动条在深色模式下很扎眼 -->
           <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="10" />
+            <Setter Property="Width" Value="8" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Template">
               <Setter.Value>
@@ -289,8 +434,13 @@ internal sealed class ManageWindow : Window
                         <Thumb>
                           <Thumb.Template>
                             <ControlTemplate TargetType="Thumb">
-                              <Border CornerRadius="3" Margin="3,1" Opacity="0.5"
+                              <Border x:Name="Bd" CornerRadius="4" Margin="2,1" Opacity="0.35"
                                       Background="{DynamicResource Manage.DimText}" />
+                              <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                  <Setter TargetName="Bd" Property="Opacity" Value="0.6" />
+                                </Trigger>
+                              </ControlTemplate.Triggers>
                             </ControlTemplate>
                           </Thumb.Template>
                         </Thumb>
@@ -325,7 +475,8 @@ internal sealed class ManageWindow : Window
     private StackPanel? _captionButtons;
     private ManagePage _currentPage = ManagePage.Bookshelf;
     private readonly TextBlock _pageTitle = new();
-    private readonly Button _pageAction = new();
+    private readonly TextBlock _pageSubtitle = new();
+    private readonly Dictionary<ManagePage, Button> _navButtons = new();
 
     public ManageWindow(AppHost host)
     {
@@ -346,18 +497,19 @@ internal sealed class ManageWindow : Window
         // WM_NCHITTEST 自己判定缩放边、拖动条和按钮。
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
-        // 不进任务栏、不进 Alt+Tab。注意这跟那圈灰框无关——
-        // 灰框的真正原因是没拦 WM_NCACTIVATE / WM_NCPAINT（见 WndProc），
-        // 那个修好之后阅读窗同样是"隐藏"状态却没有框。
-        // 代价：最小化后不在任务栏，只能靠 OpenManage 把它恢复回来。
+        // 不进任务栏、不进 Alt+Tab。代价：最小化后不在任务栏，只能靠 OpenManage 把它恢复回来。
         ShowInTaskbar = false;
         Topmost = false;
-        // 基准字号。按钮、下拉框、输入框、标签这些没有显式字号的控件都靠继承，
-        // 所以调这一个值就能让它们全体 +1。
+        // 基准字号。按钮、下拉框、输入框、标签这些没有显式字号的控件都靠继承。
+        FontFamily = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
         FontSize = 13;
-        Width = 920;
+        Width = 980;
         Height = 660;
+        // 左侧栏固定 216px，窗口再窄设置页的整行控件就会被裁掉。
+        MinWidth = 960;
+        MinHeight = 520;
         UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
 
         _bookshelf = new BookshelfView(host, _palette);
         _settings = new SettingsView(host, _palette);
@@ -399,12 +551,30 @@ internal sealed class ManageWindow : Window
         _currentPage = page;
         _contentHost.Children.Clear();
 
-        // 页面头跟着切：书架页给"设置"入口，设置页给"返回书架"。
         var settings = page == ManagePage.Settings;
         _pageTitle.Text = settings ? "设置" : "书架";
-        _pageAction.Content = settings ? "返回书架" : "设置";
-        _pageAction.ToolTip = settings ? "回到书架" : "打开设置";
-        _contentHost.Children.Add(page == ManagePage.Settings ? _settings : _bookshelf);
+        _pageSubtitle.Text = settings
+            ? "外观、快捷键、目录规则与同步"
+            : "本地书与 web 书架，点击即可开始阅读";
+        _contentHost.Children.Add(settings ? _settings : _bookshelf);
+
+        if (settings)
+        {
+            // 管理窗收起期间改过配置（例如 Ctrl+滚轮改字号），切到设置页时重新灌一次当前值。
+            _settings.Reload();
+        }
+
+        foreach (var (navPage, button) in _navButtons)
+        {
+            var active = navPage == page;
+            // 选中项是一枚带发丝描边的浅色胶囊，未选中项是无边框的文字导航。
+            button.Tag = active ? null : "nav";
+            button.Background = active ? _palette.Surface : Brushes.Transparent;
+            button.BorderBrush = active ? _palette.Border : Brushes.Transparent;
+            button.BorderThickness = active ? new Thickness(1) : new Thickness(0);
+            button.Foreground = active ? _palette.StrongText : _palette.Text;
+            button.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
 
         if (page == ManagePage.Bookshelf)
         {
@@ -416,7 +586,17 @@ internal sealed class ManageWindow : Window
 
     public Task RefreshBookshelfAsync() => _bookshelf.RefreshAsync();
 
-    public void ApplyAppearance() => _settings.Reload();
+    /// <summary>后台落盘结果变了：让书架页的状态行立刻刷新，不必等下一次整页刷新。</summary>
+    public void RefreshSaveStatus() => _bookshelf.UpdateSaveStatus();
+
+    public void ApplyAppearance()
+    {
+        // 管理窗没开着时不必重建设置页控件；重新打开时 ShowPage 会再灌一次。
+        if (IsVisible)
+        {
+            _settings.Reload();
+        }
+    }
 
     /// <summary>按当前的模式（浅色 / 深色 / 跟随系统）重算颜色。</summary>
     public void ApplyTheme()
@@ -425,14 +605,11 @@ internal sealed class ManageWindow : Window
         _palette.Publish(Resources);
         Background = _palette.WindowBackground;
         // 走和阅读窗同一条已验证的路径：不圆角 + 无边框 + 标题栏染成背景色。
-        // 之前这里用的是"圆角 + 无边框"，但实测那圈 DWM 边框依然在——
         // 让系统画圆角时，它似乎无论如何都会描一圈轮廓（活动时用强调色，非活动时浅灰）。
         // 管理窗是普通窗口，用系统圆角（配上 DWM 自身的阴影，是 Win11 原生观感）。
         NativeMethods.ApplyFramelessChrome(Handle, ColorRef(_palette.WindowBackground.Color), rounded: true);
         _settings.Reload();
     }
-
-
 
     /// <summary>窗口句柄。原生样式与标题栏配色都要用。</summary>
     private IntPtr Handle => new WindowInteropHelper(this).Handle;
@@ -462,23 +639,34 @@ internal sealed class ManageWindow : Window
     private FrameworkElement BuildLayout()
     {
         var grid = new Grid();
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SidebarWidth) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var sidebar = BuildSidebar();
+        Grid.SetColumn(sidebar, 0);
+        grid.Children.Add(sidebar);
+
+        var content = new Grid { Background = _palette.ContentBackground };
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
         var titleBar = BuildTitleBar();
         Grid.SetRow(titleBar, 0);
-        grid.Children.Add(titleBar);
+        content.Children.Add(titleBar);
 
         var pageHeader = BuildPageHeader();
         Grid.SetRow(pageHeader, 1);
-        grid.Children.Add(pageHeader);
+        content.Children.Add(pageHeader);
 
-        _contentHost.Margin = new Thickness(18, 0, 18, 16);
+        _contentHost.Margin = new Thickness(28, 0, 28, 20);
         Grid.SetRow(_contentHost, 2);
-        grid.Children.Add(_contentHost);
+        content.Children.Add(_contentHost);
 
-        // 面板与挡板挂在这一层，而不是挂在某个页面里：徽章在页面头（两页都在），
+        Grid.SetColumn(content, 1);
+        grid.Children.Add(content);
+
+        // 面板与挡板挂在这一层，而不是挂在某个页面里：徽章在侧栏底部（两页都在），
         // 面板得跟着它走——挂在页面里的话，切到设置页就没地方展开了。
         _serverBackdrop.Background = Brushes.Transparent;
         _serverBackdrop.Visibility = Visibility.Collapsed;
@@ -487,12 +675,11 @@ internal sealed class ManageWindow : Window
             e.Handled = true;
             CloseServerPanel();
         };
-        Grid.SetRow(_serverBackdrop, 0);
-        Grid.SetRowSpan(_serverBackdrop, 3);
+        Grid.SetColumnSpan(_serverBackdrop, 2);
 
         var serverPanel = BuildServerPanel();
-        Grid.SetRow(serverPanel, 1);
-        Grid.SetRowSpan(serverPanel, 2);
+        // 面板比侧栏宽，横跨两列才不会在侧栏边缘被裁掉。
+        Grid.SetColumnSpan(serverPanel, 2);
 
         grid.Children.Add(_serverBackdrop);
         grid.Children.Add(serverPanel);
@@ -500,65 +687,116 @@ internal sealed class ManageWindow : Window
         return grid;
     }
 
-    /// <summary>
-    /// 自绘标题栏：左边标题、右边最小化与关闭。
-    /// 两个按钮都设了 IsHitTestVisibleInChrome，否则点它们会变成拖窗口。
-    /// </summary>
-    private FrameworkElement BuildTitleBar()
+    /// <summary>左侧栏：品牌、导航、底部服务端状态与退出。</summary>
+    private FrameworkElement BuildSidebar()
     {
-        var bar = new Grid { Background = Brushes.Transparent };
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var sidebar = new Grid { Background = _palette.WindowBackground };
+        sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(TitleBarHeight) });
+        sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        sidebar.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        sidebar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var title = new TextBlock
-        {
-            Text = Title,
-            FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(8, 0, 0, 0),
-        };
-        title.SetResourceReference(TextBlock.ForegroundProperty, ManagePalette.DimTextKey);
-
-        // 自绘标题栏里的图标：原生标题栏那一个被我们去掉了，所以要自己画。
         var mark = new Image
         {
             Source = AppMark(),
-            Width = 16,
-            Height = 16,
+            Width = 18,
+            Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
-
-            // 18 与页面头、标签条、卡片一致。原来是 14，整条左边缘就它差 4px——
-            // 说不出哪儿不对，但看着别扭的那类问题。
-            Margin = new Thickness(18, 0, 0, 0),
         };
         RenderOptions.SetBitmapScalingMode(mark, BitmapScalingMode.HighQuality);
 
-        var heading = new StackPanel
+        var brand = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(20, 0, 0, 0),
         };
-        heading.Children.Add(mark);
-        heading.Children.Add(title);
-        Grid.SetColumn(heading, 0);
-        bar.Children.Add(heading);
+        brand.Children.Add(mark);
+        brand.Children.Add(new TextBlock
+        {
+            Text = "LightRead",
+            FontSize = 14,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _palette.StrongText,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+        });
+        Grid.SetRow(brand, 0);
+        sidebar.Children.Add(brand);
+
+        var nav = new StackPanel { Margin = new Thickness(12, 6, 12, 0) };
+        nav.Children.Add(NavButton("书架", ManagePage.Bookshelf));
+        nav.Children.Add(NavButton("设置", ManagePage.Settings));
+        Grid.SetRow(nav, 1);
+        sidebar.Children.Add(nav);
+
+        var footer = new StackPanel { Margin = new Thickness(12, 0, 12, 14) };
+        footer.Children.Add(_serverBadge);
+
+        var exit = new Button
+        {
+            Content = "退出程序",
+            Tag = "ghost",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(12, 8, 12, 8),
+            MinHeight = 0,
+            Margin = new Thickness(0, 4, 0, 0),
+            BorderThickness = new Thickness(0),
+            FontSize = 12,
+            ToolTip = "结束 LightRead（不只是收起这个窗口）",
+        };
+        exit.Click += (_, _) => _host.RequestExit();
+        footer.Children.Add(exit);
+        Grid.SetRow(footer, 3);
+        sidebar.Children.Add(footer);
+
+        return new Border
+        {
+            Background = _palette.WindowBackground,
+            BorderBrush = _palette.Border,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = sidebar,
+        };
+    }
+
+    private Button NavButton(string text, ManagePage page)
+    {
+        var button = new Button
+        {
+            Content = text,
+            Tag = "nav",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 2),
+            BorderThickness = new Thickness(0),
+            FontSize = 13.5,
+        };
+        button.Click += (_, _) => ShowPage(page);
+        _navButtons[page] = button;
+        return button;
+    }
+
+    /// <summary>自绘标题栏：只剩右上角的关闭按钮，拖动区域由 WM_NCHITTEST 判定。</summary>
+    private FrameworkElement BuildTitleBar()
+    {
+        var bar = new Grid { Background = Brushes.Transparent };
 
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
-            // 不贴边：留出和内容一致的边距，看着才不像"被挤到角落里"
-            Margin = new Thickness(0, 0, 10, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 0, 12, 0),
         };
 
         buttons.Children.Add(CaptionButton("关闭", "M 0 0 L 10 10 M 10 0 L 0 10", () => _host.CloseManage(), isClose: true));
         _captionButtons = buttons;
-        Grid.SetColumn(buttons, 1);
         bar.Children.Add(buttons);
 
         return bar;
     }
-
 
     private Button CaptionButton(string tooltip, string glyph, Action action, bool isClose)
     {
@@ -577,79 +815,40 @@ internal sealed class ManageWindow : Window
         var button = new Button
         {
             Content = path,
-            Width = 34,
-            Height = 26,
+            Width = 36,
+            Height = 28,
+            MinHeight = 0,
             Padding = new Thickness(0),
             ToolTip = tooltip,
-
-            // 不再抹掉边框：样式里本来就有 1px 描边，抹掉之后它就只剩一根笔画，
-            // 看着不像按钮。现在它和「设置」是同一副身体——细边框的小方块。
             Background = Brushes.Transparent,
-            Margin = new Thickness(4, 0, 0, 0),
+            BorderThickness = new Thickness(0),
         };
 
         if (isClose)
         {
-            // 样式里有一条 Tag=close 且悬停的 MultiTrigger，给它一点红。
             button.Tag = "close";
-
         }
 
         button.Click += (_, _) => action();
         return button;
     }
 
-    /// <summary>
-    /// 内容区顶部的页面头：左边是这一页的名字，右边是本页的入口按钮。
-    ///
-    /// 导航不放标题栏——那是窗口控制（关闭）的地盘，混在一起两者都会显得莫名其妙。
-    /// </summary>
+    /// <summary>内容区顶部的页面头：这一页的名字和一句说明。</summary>
     private FrameworkElement BuildPageHeader()
     {
-        var grid = new Grid { Margin = new Thickness(18, 14, 18, 12) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var stack = new StackPanel { Margin = new Thickness(28, 8, 28, 18) };
 
-        _pageTitle.FontSize = 17;
+        _pageTitle.FontSize = 22;
         _pageTitle.FontWeight = FontWeights.SemiBold;
-        _pageTitle.VerticalAlignment = VerticalAlignment.Center;
-        _pageTitle.SetResourceReference(TextBlock.ForegroundProperty, ManagePalette.StrongTextKey);
-        Grid.SetColumn(_pageTitle, 0);
-        grid.Children.Add(_pageTitle);
+        _pageTitle.Foreground = _palette.StrongText;
+        stack.Children.Add(_pageTitle);
 
-        _pageAction.Height = 28;
-        _pageAction.Padding = new Thickness(14, 0, 14, 0);
-        _pageAction.VerticalAlignment = VerticalAlignment.Center;
-        _pageAction.Click += (_, _) => ShowPage(
-            _currentPage == ManagePage.Settings ? ManagePage.Bookshelf : ManagePage.Settings);
+        _pageSubtitle.FontSize = 12;
+        _pageSubtitle.Foreground = _palette.DimText;
+        _pageSubtitle.Margin = new Thickness(0, 4, 0, 0);
+        stack.Children.Add(_pageSubtitle);
 
-        // 退出程序放在页面按钮右边，而且两页都在。原来它只活在设置页「常规」的一张卡片里——
-        // 那等于把唯一的出口藏进一个 tab 的内容里：人在书架页想退出，得先进设置、还得正好停在常规。
-        // 也省得和标题栏那个「关闭」混淆：关闭只是收起管理窗，阅读窗还留在屏幕上。
-        var exitButton = new Button
-        {
-            Content = "退出程序",
-            Height = 28,
-            Padding = new Thickness(14, 0, 14, 0),
-            Margin = new Thickness(8, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = "结束 LightRead（不只是收起这个窗口）",
-        };
-        exitButton.Click += (_, _) => _host.RequestExit();
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
-
-        // 服务端徽章摆在「设置」左边。它本来就是全局状态，这一行两页都在，正合适；
-        // 原来它在书架页的操作区里，把那一列的宽度撑开、挤掉了搜索框那列——
-        // 它不属于「书架的操作」，属于这一行。
-        actions.Children.Add(_serverBadge);
-
-        actions.Children.Add(_pageAction);
-        actions.Children.Add(exitButton);
-        Grid.SetColumn(actions, 1);
-        grid.Children.Add(actions);
-
-        return grid;
+        return stack;
     }
 
     /// <summary>
@@ -807,10 +1006,11 @@ internal sealed class ManageWindow : Window
         _host.RememberGeometry();
         _host.CloseManage();
     }
+
     // ---- 服务端徽章与面板 ----
 
     /// <summary>
-    /// 徽章常驻在页面头那一行（「设置」左边），面板从它下方展开——不是弹窗：
+    /// 徽章常驻侧栏底部，面板从它上方展开——不是弹窗：
     /// 这个窗口本身就是管理界面，再叠一层模态只会让「改个地址」变成一件要思考的事。
     /// </summary>
     private FrameworkElement BuildServerPanel()
@@ -820,26 +1020,31 @@ internal sealed class ManageWindow : Window
         _serverDot.VerticalAlignment = VerticalAlignment.Center;
 
         _serverLabel.VerticalAlignment = VerticalAlignment.Center;
-        _serverLabel.Margin = new Thickness(6, 0, 0, 0);
+        _serverLabel.Margin = new Thickness(8, 0, 0, 0);
+        _serverLabel.FontSize = 12;
+        _serverLabel.Foreground = _palette.DimText;
 
         var badgeContent = new StackPanel { Orientation = Orientation.Horizontal };
         badgeContent.Children.Add(_serverDot);
         badgeContent.Children.Add(_serverLabel);
         _serverBadge.Content = badgeContent;
-        // 高度与字体跟左边的「设置」对齐：它们在同一条线上，差一点都很显眼。
-        _serverBadge.Height = 28;
-        _serverBadge.Padding = new Thickness(10, 0, 12, 0);
-        _serverBadge.Margin = new Thickness(0, 0, 8, 0);
-        _serverBadge.VerticalAlignment = VerticalAlignment.Center;
+        _serverBadge.Tag = "nav";
+        _serverBadge.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _serverBadge.HorizontalContentAlignment = HorizontalAlignment.Left;
+        _serverBadge.Padding = new Thickness(10, 8, 10, 8);
+        _serverBadge.MinHeight = 0;
+        _serverBadge.BorderThickness = new Thickness(0);
+        _serverBadge.ToolTip = "Legado 服务端连接状态";
         _serverBadge.Click += (_, _) => ToggleServerPanel();
 
         _serverDetail.Foreground = _palette.DimText;
+        _serverDetail.FontSize = 12;
+        _serverDetail.LineHeight = 18;
         _serverDetail.TextWrapping = TextWrapping.Wrap;
-        _serverDetail.Margin = new Thickness(0, 6, 0, 0);
+        _serverDetail.Margin = new Thickness(0, 4, 0, 0);
 
         _serverAddress.Foreground = _palette.Text;
-        _serverAddress.Padding = new Thickness(6, 4, 6, 4);
-        _serverAddress.Margin = new Thickness(0, 10, 0, 0);
+        _serverAddress.Margin = new Thickness(0, 12, 0, 0);
         _serverAddress.KeyDown += (_, e) =>
         {
             if (e.Key == System.Windows.Input.Key.Enter)
@@ -849,22 +1054,24 @@ internal sealed class ManageWindow : Window
         };
 
         _serverError.Foreground = _palette.Warning;
+        _serverError.FontSize = 12;
         _serverError.TextWrapping = TextWrapping.Wrap;
-        _serverError.Margin = new Thickness(0, 6, 0, 0);
+        _serverError.Margin = new Thickness(0, 8, 0, 0);
         _serverError.Visibility = Visibility.Collapsed;
 
         _serverTest.Content = "测试连接";
-        _serverTest.Margin = new Thickness(0, 0, 6, 0);
+        _serverTest.Margin = new Thickness(0, 0, 8, 0);
         _serverTest.Click += (_, _) => _ = RunServerActionAsync(testDraft: true);
 
         _serverSave.Content = "保存";
-        _serverSave.Margin = new Thickness(0, 0, 6, 0);
+        _serverSave.Tag = "primary";
+        _serverSave.Margin = new Thickness(0, 0, 8, 0);
         _serverSave.Click += (_, _) => _ = RunServerActionAsync(save: true);
 
         _serverRetry.Content = "重连";
         _serverRetry.Click += (_, _) => _ = RunServerActionAsync();
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
         buttons.Children.Add(_serverTest);
         buttons.Children.Add(_serverSave);
         buttons.Children.Add(_serverRetry);
@@ -873,8 +1080,9 @@ internal sealed class ManageWindow : Window
         body.Children.Add(new TextBlock
         {
             Text = "Legado 服务端",
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
-            Foreground = _palette.Text,
+            Foreground = _palette.StrongText,
         });
         body.Children.Add(_serverDetail);
         body.Children.Add(_serverAddress);
@@ -882,16 +1090,24 @@ internal sealed class ManageWindow : Window
         body.Children.Add(buttons);
         _serverPanel.Child = body;
 
-        _serverPanel.Width = 340;
-        _serverPanel.Padding = new Thickness(12);
+        _serverPanel.Width = 360;
+        _serverPanel.Padding = new Thickness(18, 16, 18, 18);
         _serverPanel.Background = _palette.Surface;
         _serverPanel.BorderBrush = _palette.Border;
         _serverPanel.BorderThickness = new Thickness(1);
-        _serverPanel.CornerRadius = new CornerRadius(6);
-        _serverPanel.HorizontalAlignment = HorizontalAlignment.Right;
-        _serverPanel.VerticalAlignment = VerticalAlignment.Top;
-        _serverPanel.Margin = new Thickness(0, 6, 18, 0);
+        _serverPanel.CornerRadius = new CornerRadius(12);
+        _serverPanel.HorizontalAlignment = HorizontalAlignment.Left;
+        _serverPanel.VerticalAlignment = VerticalAlignment.Bottom;
+        _serverPanel.Margin = new Thickness(12, 0, 0, 96);
         _serverPanel.Visibility = Visibility.Collapsed;
+        _serverPanel.Effect = new System.Windows.Media.Effects.DropShadowEffect
+        {
+            BlurRadius = 24,
+            ShadowDepth = 6,
+            Direction = 270,
+            Opacity = 0.18,
+            Color = Colors.Black,
+        };
 
         // 订阅而不是轮询：状态只在探测或实际失败时变，没人去问它。
         _host.ServerStatusChanged += UpdateServerBadge;

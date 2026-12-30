@@ -32,6 +32,20 @@ public sealed class LocalBookSource : IBookSource
     /// <summary>按「书 + 生效的规则」缓存的章节表。书架与目录来回问都从这里答，不必重解析。</summary>
     private readonly Dictionary<(string Key, long? RuleId), ChapterTable> _tables = [];
 
+    /// <summary>章节表缓存上限。只装元数据，留几十本足够书架与目录来回问。</summary>
+    private const int TableCacheCapacity = 64;
+
+    /// <summary>正文分析缓存上限。每份都含整本解码后的正文，只留最近读的一两本。</summary>
+    private const int AnalysisCacheCapacity = 2;
+
+    /// <summary>epub 封面缓存上限。封面只是小图，留几十本不影响内存。</summary>
+    private const int CoverCacheCapacity = 64;
+
+    private readonly LinkedList<(string Key, long? RuleId)> _tableOrder = new();
+    private readonly LinkedList<(string Key, long? RuleId)> _analysisOrder = new();
+    private readonly Dictionary<string, byte[]?> _covers = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _coverOrder = new();
+
     /// <summary>
     /// 读过正文的那些（只有真要读正文时才填）。正文比章节表大得多，所以两份分开存：
     /// 只为拿一个章节标题的调用不该把整本书留在内存里；更要紧的是，它一旦留在里面，
@@ -285,9 +299,34 @@ public sealed class LocalBookSource : IBookSource
                 _tables.Remove(cacheKey);
             }
 
+            for (var node = _tableOrder.First; node is not null;)
+            {
+                var next = node.Next;
+                if (node.Value.Key == key)
+                {
+                    _tableOrder.Remove(node);
+                }
+
+                node = next;
+            }
+
+            _covers.Remove(key);
+            _coverOrder.Remove(key);
+
             foreach (var cacheKey in _analyses.Keys.Where(k => k.Key == key).ToList())
             {
                 _analyses.Remove(cacheKey);
+            }
+
+            for (var node = _analysisOrder.First; node is not null;)
+            {
+                var next = node.Next;
+                if (node.Value.Key == key)
+                {
+                    _analysisOrder.Remove(node);
+                }
+
+                node = next;
             }
         }
 
@@ -381,12 +420,14 @@ public sealed class LocalBookSource : IBookSource
 
             if (_tables.TryGetValue((book.Key, choice), out var cached))
             {
+                Touch(_tableOrder, (book.Key, choice));
                 return cached;
             }
 
             // 正文都解出来了，章节表必然也有——先看这一份，省掉一次读文件。
             if (_analyses.TryGetValue((book.Key, choice), out var full))
             {
+                Touch(_analysisOrder, (book.Key, choice));
                 return full.Table;
             }
         }
@@ -418,6 +459,7 @@ public sealed class LocalBookSource : IBookSource
 
             if (_analyses.TryGetValue((book.Key, choice), out var cached))
             {
+                Touch(_analysisOrder, (book.Key, choice));
                 return cached;
             }
         }
@@ -434,6 +476,7 @@ public sealed class LocalBookSource : IBookSource
         {
             if (_analyses.TryGetValue((book.Key, choice), out var parsed))
             {
+                Touch(_analysisOrder, (book.Key, choice));
                 return parsed;
             }
         }
@@ -445,9 +488,14 @@ public sealed class LocalBookSource : IBookSource
         lock (_gate)
         {
             // 两个线程同时走到这里就都解了一遍，后到的以先到的为准：重复解析只是白算，不算错。
-            return _analyses.TryGetValue((book.Key, choice), out var stored)
-                ? stored
-                : _analyses[(book.Key, choice)] = analysis;
+            if (_analyses.TryGetValue((book.Key, choice), out var stored))
+            {
+                Touch(_analysisOrder, (book.Key, choice));
+                return stored;
+            }
+
+            StoreAnalysis((book.Key, choice), analysis);
+            return analysis;
         }
     }
 
@@ -510,7 +558,7 @@ public sealed class LocalBookSource : IBookSource
     {
         lock (_gate)
         {
-            _analyses[(book.Key, choice)] = analysis;
+            StoreAnalysis((book.Key, choice), analysis);
         }
 
         CacheTable(book.Key, _library.PathOf(book), choice, chunkChars, analysis.Table);
@@ -522,7 +570,73 @@ public sealed class LocalBookSource : IBookSource
     {
         lock (_gate)
         {
-            _tables[(key, choice)] = table;
+            StoreTable((key, choice), table);
+        }
+    }
+
+    /// <summary>命中时把键挪到队尾，淘汰的才是真正最久没碰过的那份（调用方必须持有 _gate）。</summary>
+    private static void Touch<T>(LinkedList<T> order, T key)
+    {
+        order.Remove(key);
+        order.AddLast(key);
+    }
+
+    /// <summary>收一份 epub 封面，超过上限就淘汰最旧的一份（调用方必须持有 _gate）。</summary>
+    private byte[]? StoreCover(string key, byte[]? cover)
+    {
+        if (_covers.ContainsKey(key))
+        {
+            _coverOrder.Remove(key);
+        }
+
+        _covers[key] = cover;
+        _coverOrder.AddLast(key);
+
+        while (_coverOrder.Count > CoverCacheCapacity)
+        {
+            var oldest = _coverOrder.First!.Value;
+            _coverOrder.RemoveFirst();
+            _covers.Remove(oldest);
+        }
+
+        return cover;
+    }
+
+    /// <summary>收一份正文分析，超过上限就淘汰最旧的一份（调用方必须持有 _gate）。</summary>
+    private void StoreAnalysis((string Key, long? RuleId) cacheKey, TocAnalysis analysis)
+    {
+        if (_analyses.ContainsKey(cacheKey))
+        {
+            _analysisOrder.Remove(cacheKey);
+        }
+
+        _analyses[cacheKey] = analysis;
+        _analysisOrder.AddLast(cacheKey);
+
+        while (_analysisOrder.Count > AnalysisCacheCapacity)
+        {
+            var oldest = _analysisOrder.First!.Value;
+            _analysisOrder.RemoveFirst();
+            _analyses.Remove(oldest);
+        }
+    }
+
+    /// <summary>收一份章节表，超过上限就淘汰最旧的一份（调用方必须持有 _gate）。</summary>
+    private void StoreTable((string Key, long? RuleId) cacheKey, ChapterTable table)
+    {
+        if (_tables.ContainsKey(cacheKey))
+        {
+            _tableOrder.Remove(cacheKey);
+        }
+
+        _tables[cacheKey] = table;
+        _tableOrder.AddLast(cacheKey);
+
+        while (_tableOrder.Count > TableCacheCapacity)
+        {
+            var oldest = _tableOrder.First!.Value;
+            _tableOrder.RemoveFirst();
+            _tables.Remove(oldest);
         }
     }
 
@@ -543,14 +657,43 @@ public sealed class LocalBookSource : IBookSource
         {
             _analyses.Clear();
             _tables.Clear();
+            _analysisOrder.Clear();
+            _tableOrder.Clear();
         }
 
         _cache.DropAll();
     }
 
     /// <summary>封面只有 epub 有；txt 不必为了一句「没有封面」把整本解一遍。</summary>
-    private byte[]? CoverOf(LocalBook book) =>
-        book.Extension == LocalBookParser.EpubFormat ? AnalysisOf(book).Cover : null;
+    private byte[]? CoverOf(LocalBook book)
+    {
+        if (book.Extension != LocalBookParser.EpubFormat)
+        {
+            return null;
+        }
+
+        var choice = ChoiceOf(book.Key);
+        lock (_gate)
+        {
+            if (_covers.TryGetValue(book.Key, out var cached))
+            {
+                Touch(_coverOrder, book.Key);
+                return cached;
+            }
+
+            if (_analyses.TryGetValue((book.Key, choice), out var full))
+            {
+                return StoreCover(book.Key, full.Cover);
+            }
+        }
+
+        // 封面单独解析一次：不把整本分析塞进正文缓存（会挤掉正在读的那本），也不重写目录缓存。
+        var parsed = LocalBookParser.Epub(File.ReadAllBytes(_library.PathOf(book)), book.Title);
+        lock (_gate)
+        {
+            return StoreCover(book.Key, parsed.Cover);
+        }
+    }
 
     /// <summary>
     /// 索引坏掉时把书单从书库目录里的文件重建回来。

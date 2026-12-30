@@ -113,10 +113,11 @@ internal sealed class ColorPickOverlay : Window
         _swatch.Height = 18;
         _swatch.CornerRadius = new CornerRadius(4);
         _swatch.BorderThickness = new Thickness(1);
-        _swatch.BorderBrush = Brushes.White;
+        _swatch.BorderBrush = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
         _swatch.VerticalAlignment = VerticalAlignment.Center;
 
         _hex.FontSize = 13;
+        _hex.FontWeight = FontWeights.SemiBold;
         _hex.Margin = new Thickness(8, 0, 0, 0);
         _hex.VerticalAlignment = VerticalAlignment.Center;
         _hex.Foreground = Brushes.White;
@@ -138,8 +139,10 @@ internal sealed class ColorPickOverlay : Window
         // 只有固定底色才能保证放大图和色值在任何背景上都读得清。
         Content = new Border
         {
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(Color.FromArgb(235, 20, 20, 20)),
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Color.FromArgb(240, 18, 18, 18)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
             Padding = new Thickness(8),
             Child = content,
         };

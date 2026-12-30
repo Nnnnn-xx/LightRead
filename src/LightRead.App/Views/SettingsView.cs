@@ -16,7 +16,7 @@ namespace LightRead.App.Views;
 ///
 /// tab 条是手写的按钮条，不用 WPF 自带的 TabControl：它的选中态模板把背景写死成系统窗口色，
 /// 深色模式下会变成一块白，要压下去得整块换 ControlTemplate，代价大于收益。
-/// 这里复用已经跟随主题的按钮样式，选中态用一条下划线标出来。
+/// 这里复用已经跟随主题的按钮样式，选中态用加粗文字和一条下划线标出来。
 /// </summary>
 internal sealed class SettingsView : Grid
 {
@@ -30,9 +30,10 @@ internal sealed class SettingsView : Grid
     private readonly Brush _warning;
     private readonly Brush _surface;
     private readonly Brush _border;
+    private readonly Brush _accent;
 
     private readonly Grid _contentHost = new();
-    private readonly Dictionary<string, Button> _tabButtons = new();
+    private readonly Dictionary<string, (Button Button, Border Underline)> _tabButtons = new();
     private readonly Dictionary<string, ScrollViewer> _pages = new();
 
     private readonly ComboBox _profiles = new();
@@ -89,6 +90,7 @@ internal sealed class SettingsView : Grid
         _warning = palette.Warning;
         _surface = palette.Surface;
         _border = palette.Border;
+        _accent = palette.Accent;
 
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -116,9 +118,8 @@ internal sealed class SettingsView : Grid
         var separator = new Border
         {
             Height = 1,
-            Background = Dim,
-            Opacity = 0.4,
-            Margin = new Thickness(0, 6, 0, 10),
+            Background = _border,
+            Margin = new Thickness(0, 0, 0, 16),
         };
         SetRow(separator, 1);
         Children.Add(separator);
@@ -196,7 +197,6 @@ internal sealed class SettingsView : Grid
         _syncThrottleExit.IsChecked = sync.ThrottleOnExit;
         _syncThrottleSeconds.Text = sync.ThrottleSeconds.ToString(CultureInfo.InvariantCulture);
 
-
         _hotkeyBoxes[HotkeyAction.MasterSwitch].Gesture = _host.Behavior.MasterSwitchHotkey;
         _hotkeyBoxes[HotkeyAction.ManageWindow].Gesture = _host.Behavior.ManageWindowHotkey;
         _hotkeyBoxes[HotkeyAction.Menu].Gesture = _host.Behavior.MenuHotkey;
@@ -209,22 +209,37 @@ internal sealed class SettingsView : Grid
             : string.Empty;
     }
 
-
     // ---- tab 条 ----
 
-    private Button TabButton(string title)
+    private Grid TabButton(string title)
     {
         var button = new Button
         {
             Content = title,
-            Margin = new Thickness(0, 0, 4, 0),
-            Padding = new Thickness(16, 6, 16, 6),
-            BorderThickness = new Thickness(0),
+            Tag = "tab",
+            Padding = new Thickness(12, 8, 12, 8),
+            MinHeight = 0,
+            Margin = new Thickness(0, 0, 2, 0),
+        };
+
+        var underline = new Border
+        {
+            Height = 2,
+            Background = _accent,
+            CornerRadius = new CornerRadius(1),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(12, 0, 12, 0),
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
         };
 
         button.Click += (_, _) => Select(title);
-        _tabButtons[title] = button;
-        return button;
+        _tabButtons[title] = (button, underline);
+
+        var cell = new Grid();
+        cell.Children.Add(button);
+        cell.Children.Add(underline);
+        return cell;
     }
 
     private void Select(string title)
@@ -237,12 +252,12 @@ internal sealed class SettingsView : Grid
         _contentHost.Children.Clear();
         _contentHost.Children.Add(page);
 
-        foreach (var (name, button) in _tabButtons)
+        foreach (var (name, (button, underline)) in _tabButtons)
         {
             var selected = name == title;
-            button.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
-            button.Opacity = selected ? 1.0 : 0.72;
-            button.Background = selected ? _palette.CurrentChapter : Brushes.Transparent;
+            // 选中态交给样式里的 Tag 触发器：本地值会盖过模板的悬停触发器，悬停就没反馈了。
+            button.Tag = selected ? "tab-selected" : "tab";
+            underline.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -253,7 +268,7 @@ internal sealed class SettingsView : Grid
         Content = page,
     };
 
-    private static StackPanel Page() => new() { Margin = new Thickness(2) };
+    private static StackPanel Page() => new() { Margin = new Thickness(0, 0, 8, 0) };
 
     // ---- 常规 ----
 
@@ -262,7 +277,7 @@ internal sealed class SettingsView : Grid
         var page = Page();
 
         var ui = Group("界面");
-        _themeCombo.Width = 160;
+        _themeCombo.Width = 170;
         _themeCombo.ItemsSource = new[] { "跟随系统", "浅色", "深色" };
         _themeCombo.SelectionChanged += (_, _) =>
         {
@@ -362,10 +377,7 @@ internal sealed class SettingsView : Grid
             var check = new CheckBox();
 
             // 规则名和它的示例是一件事：示例紧贴自己的名字，整条规则之间才留距离。
-            // 量过（把这两块照原样搭出来，读真实排版后的 y 偏移）：名字文字到示例 10.4px，
-            // 示例到下一条的名字 22.4px，比值 2.15；原来这两头是 14.4 对 6.4——正好反着，
-            // 所以示例看上去像下一条规则的。
-            var entry = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+            var entry = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
             entry.Children.Add(CheckRow(
                 rule.Name,
                 check,
@@ -479,13 +491,13 @@ internal sealed class SettingsView : Grid
         Action<bool> applyThrottle,
         double labelWidth = LabelWidth)
     {
-        combo.Width = 140;
+        combo.Width = 150;
         combo.ItemsSource = SyncActions.Select(entry => entry.Label).ToList();
         SelectSyncAction(combo, readAction());
 
         throttle.Content = ThrottleLabel;
         throttle.VerticalAlignment = VerticalAlignment.Center;
-        throttle.Margin = new Thickness(12, 0, 0, 0);
+        throttle.Margin = new Thickness(14, 0, 0, 0);
 
         combo.SelectionChanged += (_, _) =>
         {
@@ -520,6 +532,22 @@ internal sealed class SettingsView : Grid
     private StackPanel BuildAppearancePage()
     {
         var page = Page();
+
+        // 阅读窗作为"窗口"怎么表现：会不会自己消失、会不会被别的窗口盖住。
+        // 这两条是一类问题，放同一张卡片、放在最上面——调外观时要一边改一边看。
+        var preview = Group("阅读窗行为");
+        preview.Children.Add(CheckRow("窗口置顶", _alwaysOnTop,
+            () => _host.Behavior.AlwaysOnTop,
+            value => _host.SetAlwaysOnTop(value)));
+        preview.Children.Add(Hint("阅读窗压在其他窗口上面。关闭后会被别的窗口盖住（唤起时也不再强制置顶）。"));
+
+        preview.Children.Add(new Border { Height = 6 });
+
+        preview.Children.Add(CheckRow("常显阅读页", _keepVisible,
+            () => _host.Behavior.KeepReadingVisible,
+            value => _host.SetKeepReadingVisible(value)));
+        preview.Children.Add(Hint("不随鼠标移开而隐藏，便于边改外观配置，边查看结果。"));
+        page.Children.Add(Card(preview));
 
         var profiles = Group("配色方案");
         _profiles.Width = 180;
@@ -566,27 +594,6 @@ internal sealed class SettingsView : Grid
             Reload();
         }));
         profiles.Children.Add(profileRow);
-        // 阅读窗作为"窗口"怎么表现：会不会自己消失、会不会被别的窗口盖住。
-        // 这两条是一类问题，放同一张卡片、放在最上面——调外观时要一边改一边看。
-        var preview = Group("阅读窗行为");
-
-        // 两条用同一副骨架：左边标签列、右边控件、各自带说明。
-        // 原来一个是按钮（标签写在按钮里）、一个是复选框（标签在左列），
-        // 左边对齐右边不齐，控件类型还不同，挨在一起就显乱。
-        // 也不用在这里 Reload：CheckRow 自己负责初始化勾选状态。
-        preview.Children.Add(CheckRow("窗口置顶", _alwaysOnTop,
-            () => _host.Behavior.AlwaysOnTop,
-            value => _host.SetAlwaysOnTop(value)));
-        preview.Children.Add(Hint("阅读窗压在其他窗口上面。关闭后会被别的窗口盖住（唤起时也不再强制置顶）。"));
-
-        preview.Children.Add(new Border { Height = 8 });
-
-        preview.Children.Add(CheckRow("常显阅读页", _keepVisible,
-            () => _host.Behavior.KeepReadingVisible,
-            value => _host.SetKeepReadingVisible(value)));
-        preview.Children.Add(Hint("不随鼠标移开而隐藏，便于边改外观配置，边查看结果。"));
-        page.Children.Add(Card(preview));
-
         page.Children.Add(Card(profiles));
 
         var colors = Group("颜色");
@@ -636,7 +643,7 @@ internal sealed class SettingsView : Grid
             value => MutateProfile(p => p with { LetterSpacing = value }, false)));
 
         // 标题一组放一起，正文一组放一起；两组之间留一点空。
-        typography.Children.Add(new Border { Height = 8 });
+        typography.Children.Add(Divider());
         typography.Children.Add(NumberRow("标题字号", _headingFontSizeBox, 6, 200,
             value => MutateProfile(p => p with { HeadingFontSize = value }, false)));
         typography.Children.Add(CheckRow("标题加粗", _headingBold,
@@ -662,7 +669,7 @@ internal sealed class SettingsView : Grid
         };
         typography.Children.Add(Wrap("标题对齐", _headingAlign));
 
-        typography.Children.Add(new Border { Height = 8 });
+        typography.Children.Add(Divider());
 
         typography.Children.Add(NumberRow("左边距", _marginLeft, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Left = value } }, false)));
         typography.Children.Add(NumberRow("上边距", _marginTop, 0, 120, value => MutateProfile(p => p with { Margins = p.Margins with { Top = value } }, false)));
@@ -758,7 +765,9 @@ internal sealed class SettingsView : Grid
         // 「管理窗」和翻页那几个不是一类：它跟总开关一样随时注册着。
         group.Children.Add(Hint("总开关与管理窗常驻，不看阅读页在不在：「管理窗」不在任务栏，被盖住或最小化了就靠它找回；总开关关闭时，其余快捷键全部失效。阅读页菜单与翻页翻章只在阅读页显示着的时候才占按键，阅读页一藏就把按键还给系统，所以默认给的都是裸键。"));
         _hotkeyStatus.Foreground = _warning;
+        _hotkeyStatus.FontSize = 12;
         _hotkeyStatus.TextWrapping = TextWrapping.Wrap;
+        _hotkeyStatus.Margin = new Thickness(0, 6, 0, 0);
         group.Children.Add(_hotkeyStatus);
         page.Children.Add(Card(group));
         return page;
@@ -783,7 +792,6 @@ internal sealed class SettingsView : Grid
         return Wrap(HotkeyManager.Label(action), box);
     }
 
-
     // ---- 小控件 ----
 
     private readonly CheckBox _wheelTurns = new();
@@ -800,9 +808,9 @@ internal sealed class SettingsView : Grid
             Background = _surface,
             BorderBrush = _border,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(16, 12, 16, 14),
-            Margin = new Thickness(0, 0, 0, 12),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(20, 16, 20, 18),
+            Margin = new Thickness(0, 0, 0, 14),
             Child = body,
         };
     }
@@ -815,10 +823,8 @@ internal sealed class SettingsView : Grid
             Text = title,
             Foreground = _strong,
             FontSize = 14,
-            // SemiBold 而不是 Bold：卡片标题只要"比正文重一点"就够区分了，
-            // Bold 在这个字号下显得笨重，也压过卡片里的输入框。
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 0, 0, 10),
         });
         return panel;
     }
@@ -828,14 +834,14 @@ internal sealed class SettingsView : Grid
         Text = text,
         Foreground = Dim,
         FontSize = 12,
+        LineHeight = 18,
         TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(0, 4, 0, 0),
+        Margin = new Thickness(0, 6, 0, 0),
     };
 
     /// <summary>
-    /// 规则名底下那行示例。它不是一条独立的提示，而是那条规则的一部分——所以它紧贴自己的名字
-    /// （上面的距离全靠上面那行的 4px，自己不再加），缩进到名字文字下面，
-    /// 而它与下一条规则之间的距离交给外面那一块。
+    /// 规则名底下那行示例。它不是一条独立的提示，而是那条规则的一部分——所以它紧贴自己的名字，
+    /// 缩进到名字文字下面，而它与下一条规则之间的距离交给外面那一块。
     /// </summary>
     private TextBlock Example(string example) => new()
     {
@@ -843,7 +849,15 @@ internal sealed class SettingsView : Grid
         Foreground = Dim,
         FontSize = 12,
         TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(16, 0, 0, 0),
+        Margin = new Thickness(16, 2, 0, 0),
+    };
+
+    /// <summary>卡片里两组设置之间的细分隔线。</summary>
+    private Border Divider() => new()
+    {
+        Height = 1,
+        Background = _border,
+        Margin = new Thickness(0, 10, 0, 10),
     };
 
     private StackPanel Row(string label, double labelWidth = LabelWidth)
@@ -851,7 +865,7 @@ internal sealed class SettingsView : Grid
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 0, 0, 4),
+            Margin = new Thickness(0, 0, 0, 8),
         };
         row.Children.Add(Label(label, labelWidth));
         return row;
@@ -872,8 +886,6 @@ internal sealed class SettingsView : Grid
         Text = text,
         Foreground = Text,
         Width = width,
-        // 万一某个名字比这一列还宽（把系统字号调大了也算），宁可换行，也不溢出去压在控件上——
-        // 那样看上去就像左边那截文字「被开关截断了」。
         TextWrapping = TextWrapping.Wrap,
         VerticalAlignment = VerticalAlignment.Center,
     };
@@ -887,7 +899,7 @@ internal sealed class SettingsView : Grid
 
     private Button Small(string text, Action action)
     {
-        var button = new Button { Content = text, Margin = new Thickness(4, 0, 0, 0) };
+        var button = new Button { Content = text, Margin = new Thickness(6, 0, 0, 0) };
         button.Click += (_, _) => action();
         return button;
     }
@@ -895,23 +907,21 @@ internal sealed class SettingsView : Grid
     private UIElement ColorRow(string label, Button swatch, TextBox box, Action<string> apply)
     {
         var row = Row(label);
-        swatch.Width = 40;
-        swatch.Height = 20;
+        swatch.Width = 44;
+        swatch.Height = 24;
+        swatch.MinHeight = 0;
+        swatch.Padding = new Thickness(0);
 
-        // 给色块描一圈。这里原来是 BorderThickness = 0：背景色一选成白色，
-        // 色块就和白卡片完全融为一体，看不出哪儿是可点的色块。
-        // 用中间调的灰（DimText）而不是主题描边色：白底和黑底上都得看得见。
+        // 给色块描一圈。用中间调的灰（DimText）而不是主题描边色：白底和黑底上都得看得见。
         swatch.BorderThickness = new Thickness(1);
         swatch.BorderBrush = _palette.DimText;
-        swatch.Margin = new Thickness(0, 0, 6, 0);
+        swatch.Margin = new Thickness(0, 0, 8, 0);
 
-        // 原来旁边有个"取色器"按钮，和色块点的是同一件事。按钮去掉后，
-        // "点它能取色"这个信息改由提示承担。
         swatch.ToolTip = "点击进入取色器";
         swatch.Cursor = Cursors.Hand;
         row.Children.Add(swatch);
 
-        box.Width = 120;
+        box.Width = 130;
 
         void Commit()
         {
@@ -949,7 +959,7 @@ internal sealed class SettingsView : Grid
 
     private UIElement NumberRow(string label, TextBox box, double min, double max, Action<double> apply)
     {
-        box.Width = 80;
+        box.Width = 84;
 
         void Commit()
         {
@@ -984,8 +994,9 @@ internal sealed class SettingsView : Grid
         {
             Text = $"（{min}–{max}）",
             Foreground = Dim,
+            FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 0, 0),
+            Margin = new Thickness(8, 0, 0, 0),
         });
         return row;
     }
@@ -1014,7 +1025,7 @@ internal sealed class SettingsView : Grid
             }
         };
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
         row.Children.Add(Label(label, labelWidth));
         row.Children.Add(check);
         return row;

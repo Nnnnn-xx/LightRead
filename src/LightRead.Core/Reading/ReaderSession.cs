@@ -239,6 +239,12 @@ public sealed class ReaderSession
         CancellationToken cancellationToken = default) =>
         LoadChapterAsync(chapterIndex, chapterPos, _box, _sanitizerOptions, anchorPosMapper, cancellationToken);
 
+    /// <summary>只换字体度量，不立刻重排（调用方随后会带着新页面盒统一排一次）。</summary>
+    public void SetMeasurer(ITextMeasurer measurer)
+    {
+        _measurer = measurer;
+    }
+
     /// <summary>换一套字体度量之后重排。换配色不该把正在读的书关掉。</summary>
     public void UpdateMeasurer(ITextMeasurer measurer)
     {
@@ -323,11 +329,28 @@ public sealed class ReaderSession
         var text = _sanitized.Display;
         var lines = new List<RenderedLine>();
 
-        foreach (var line in _lines)
+        // 行按 Start 有序：二分找到第一行 End > page.Start，再顺次取到 page.End 为止。
+        var lo = 0;
+        var hi = _lines.Count;
+        while (lo < hi)
         {
-            if (line.End <= page.Start || line.Start >= page.End)
+            var mid = (lo + hi) / 2;
+            if (_lines[mid].End <= page.Start)
             {
-                continue;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        for (var i = lo; i < _lines.Count; i++)
+        {
+            var line = _lines[i];
+            if (line.Start >= page.End)
+            {
+                break;
             }
 
             var start = Math.Clamp(line.Start, page.Start, text.Length);

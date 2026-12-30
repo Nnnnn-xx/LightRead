@@ -21,15 +21,15 @@ internal static class PromptWindow
         var box = new TextBox
         {
             Text = initial,
-            MinWidth = 280,
-            Margin = new Thickness(0, 0, 0, 14),
+            MinWidth = 300,
+            Margin = new Thickness(0, 0, 0, 16),
         };
 
-        var confirm = new Button { Content = "确定", MinWidth = 78, IsDefault = true };
+        var confirm = new Button { Content = "确定", MinWidth = 84, IsDefault = true, Tag = "primary" };
         var cancel = new Button
         {
             Content = "取消",
-            MinWidth = 78,
+            MinWidth = 84,
             Margin = new Thickness(8, 0, 0, 0),
             IsCancel = true,
         };
@@ -38,12 +38,19 @@ internal static class PromptWindow
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 4, 0, 0),
         };
         buttons.Children.Add(confirm);
         buttons.Children.Add(cancel);
 
-        var body = new StackPanel { Margin = new Thickness(18) };
-        body.Children.Add(new TextBlock { Text = title, Margin = new Thickness(0, 0, 0, 10) });
+        var body = new StackPanel { Margin = new Thickness(24, 22, 24, 22) };
+        body.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 12),
+        });
         body.Children.Add(box);
         body.Children.Add(buttons);
 

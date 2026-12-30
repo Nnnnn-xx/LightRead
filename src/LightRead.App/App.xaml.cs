@@ -128,6 +128,16 @@ public partial class App : Application
             LogCrash(ex);
         }
 
+        try
+        {
+            // 配置与阅读记录平时在后台落盘；退出前把最后排队的那一版同步写完。
+            _host?.FlushPendingWrites();
+        }
+        catch (Exception ex)
+        {
+            LogCrash(ex);
+        }
+
         _host?.Dispose();
         _activateWait?.Unregister(null);
         _activateSignal?.Dispose();

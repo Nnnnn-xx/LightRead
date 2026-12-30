@@ -2,6 +2,7 @@ using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using LightRead.App.Interop;
 using LightRead.App.Views;
 using LightRead.Core.Behavior;
@@ -83,6 +84,31 @@ internal sealed class AppHost : IDisposable
     /// <summary>唤起用的连击计数。判据在 Core 里，见 <see cref="ClickStreak"/>。</summary>
     private readonly ClickStreak _summonClicks = new();
 
+    /// <summary>
+    /// 配置与阅读记录的落盘都交给后台单写者：翻页/改设置只更新内存并排一次写，
+    /// 合并连续改动，UI 线程不再等 Flush(true)。
+    /// </summary>
+    private readonly CoalescingWriter<AppConfig> _configWriter;
+    private readonly CoalescingWriter<ReadingProgress> _progressWriter;
+
+    /// <summary>上次用过的度量与它的输入。配色/页脚变化不重建度量，断行缓存才能继续命中。</summary>
+    private ITextMeasurer? _cachedMeasurer;
+    private (string FontFamily, double FontSize, double LineHeight, double LetterSpacing, double Dip) _measurerKey;
+
+    /// <summary>Ctrl+滚轮改字号的去抖计时器：连续滚动只在停下后重排/落盘一次。</summary>
+    private readonly DispatcherTimer _fontZoomTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private double _pendingFontSteps;
+
+    /// <summary>两个文件各自记失败，互不覆盖：任一失败都要显示，不能先后顺序决定结果。</summary>
+    private bool _configSaveFailed;
+    private bool _progressSaveFailed;
+    private string? _configSaveError;
+    private string? _progressSaveError;
+
+    /// <summary>阅读窗的屏幕矩形缓存：鼠标钩子每帧都要判断进没进窗口，不能每次都 GetWindowRect。</summary>
+    private Rect32 _readingRect;
+    private bool _readingRectValid;
+
     /// <summary>系统的双击判据，装钩子时取一次。用户在鼠标设置里改过它就随下次启动生效。</summary>
     private int _doubleClickMs = 500;
     private int _doubleClickRadiusX = 4;
@@ -125,6 +151,14 @@ internal sealed class AppHost : IDisposable
 
         _progressStore = new ProgressStore(ProgressStore.DefaultPath(exePath));
         _progress = _progressStore.Load();
+
+        _configWriter = new CoalescingWriter<AppConfig>(WriteConfig, (saved, error) => ReportSaveResult(isConfig: true, saved, error));
+        _progressWriter = new CoalescingWriter<ReadingProgress>(WriteProgress, (saved, error) => ReportSaveResult(isConfig: false, saved, error));
+        _fontZoomTimer.Tick += (_, _) =>
+        {
+            _fontZoomTimer.Stop();
+            ApplyPendingFontSize();
+        };
 
         _http = BuildHttpClient(_config.Behavior.ServerAddress);
         _client = new LegadoClient(_http);
@@ -243,22 +277,13 @@ internal sealed class AppHost : IDisposable
         // 顺序是这件事的关键，不能换回去。
         //
         // 第 0 步：先换度量。字号、行距、字距、字体全在度量里，而分页只用度量算行高与断行。
-        // 漏掉这一步的表现就是你看到的那个：渲染层按【新】字号画，分页却还用【旧】行高——
-        // "字号调小了，行数还是那么几行，底下明明还能放一行"。
-        //
-        // 为什么必须在这里换：设置页改字号走的是 MutateProfile → AddOrReplaceProfile，
-        // 切方案走 SelectProfile，两者都只落到 ApplyAppearance；UpdateMeasurer 全项目
-        // 只有这里调得到（UpdateProfile 里曾经也换一次，已删：两条路各换一次只会白重排两遍）。
-        _session.UpdateMeasurer(CreateMeasurer());
+        // 漏掉这一步的表现就是渲染层按【新】字号画、分页却还用【旧】行高。
+        // 只换背景/文字色时 CreateMeasurer 会复用同一个实例，断行缓存继续命中。
+        _session.SetMeasurer(CreateMeasurer());
 
-        // 套用外观改的正是 _pageHost / _footer 的边距与字体，而它内部会渲染一次。
-        // 先分页后套用的话：分页按【旧】边距的尺寸算，画面却按【新】边距画，
-        // 而且改完之后没有任何人再分页、再重画——永远差一步。表现就是
-        // "把边距改回去了，还是一大堆边距"。
-        //
-        // 正确次序：先换度量 → 再套用外观（改尺寸）→ 分页（UpdateLayout 保证读到的是新尺寸）
-        // → 再画一次（把新分页结果画出来；ReadingWindow 内部那次画的是旧结果）。
-        _reading?.ApplyAppearance();
+        // 套用外观改的正是 _pageHost / _footer 的边距与字体。先不画：
+        // 分页还没按新页面盒算出来，画出来的是旧结果；下面统一排一次、画一次。
+        _reading?.ApplyAppearance(render: false);
         _manage?.ApplyAppearance();
 
         _session.Relayout(CurrentPageBox(), CurrentSanitizerOptions());
@@ -315,8 +340,9 @@ internal sealed class AppHost : IDisposable
         if (_manage is not null)
         {
             var geometry = _config.Behavior.ManageWindow;
-            _manage.Width = Math.Max(600, geometry.Width);
-            _manage.Height = Math.Max(400, geometry.Height);
+            // 左侧栏固定 216px，太窄设置页的整行控件会被裁掉。
+            _manage.Width = Math.Max(960, geometry.Width);
+            _manage.Height = Math.Max(520, geometry.Height);
             _manage.WindowStartupLocation = geometry.Left is null
                 ? WindowStartupLocation.CenterScreen
                 : WindowStartupLocation.Manual;
@@ -349,12 +375,23 @@ internal sealed class AppHost : IDisposable
     private ITextMeasurer CreateMeasurer()
     {
         var profile = _config.CurrentProfile;
-        return new WpfTextMeasurer(
+        var fontSize = Math.Clamp(profile.FontSize, 6, 200);
+        var lineHeight = Math.Max(1, profile.FontSize) * Math.Max(1, profile.LineSpacing);
+        var dip = PixelsPerDip();
+        var key = (profile.FontFamily, fontSize, lineHeight, profile.LetterSpacing, dip);
+        if (_cachedMeasurer is not null && key.Equals(_measurerKey))
+        {
+            return _cachedMeasurer;
+        }
+
+        _cachedMeasurer = new WpfTextMeasurer(
             new Typeface(new FontFamily(profile.FontFamily), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-            Math.Clamp(profile.FontSize, 6, 200),
-            Math.Max(1, profile.FontSize) * Math.Max(1, profile.LineSpacing),
+            fontSize,
+            lineHeight,
             profile.LetterSpacing,
-            PixelsPerDip());
+            dip);
+        _measurerKey = key;
+        return _cachedMeasurer;
     }
 
     /// <summary>
@@ -379,23 +416,213 @@ internal sealed class AppHost : IDisposable
 
     public string? LastSaveError { get; private set; }
 
+    /// <summary>
+    /// 配置与阅读记录都只在这里排队，真正的序列化 + Flush(true) 在后台单写者里做。
+    /// 连续翻页/连续拖控件会被合并成最多两次写，界面线程不再等磁盘。
+    /// </summary>
     private void Persist()
     {
-        NoteSaveResult(_store.Save(_config), _store.LastError);
+        _configWriter.Schedule(_config);
     }
 
     private void PersistProgress()
     {
-        NoteSaveResult(_progressStore.Save(_progress), _progressStore.LastError);
+        _progressWriter.Schedule(_progress);
+    }
+
+    private (bool Saved, string? Error) WriteConfig(AppConfig config)
+    {
+        var saved = _store.Save(config);
+        return (saved, _store.LastError);
+    }
+
+    private (bool Saved, string? Error) WriteProgress(ReadingProgress progress)
+    {
+        var saved = _progressStore.Save(progress);
+        return (saved, _progressStore.LastError);
+    }
+
+    /// <summary>后台写者的结论回到界面线程再落到字段上，书架页与设置页读的仍是同一份状态。</summary>
+    private void ReportSaveResult(bool isConfig, bool saved, string? error)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess() || dispatcher.HasShutdownStarted)
+        {
+            NoteSaveResult(isConfig, saved, error);
+            return;
+        }
+
+        dispatcher.BeginInvoke(() => NoteSaveResult(isConfig, saved, error));
+    }
+
+    /// <summary>退出前把排队中的配置与阅读记录同步落完，最多各等两秒。</summary>
+    public void FlushPendingWrites()
+    {
+        _progressWriter.Flush(TimeSpan.FromSeconds(2));
+        _configWriter.Flush(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
-    /// 设置与阅读记录是两个文件，但失败只有一处要说（书架底部那一行），所以两边都汇到这一对字段上。
+    /// 合并写：同一时刻只跑一个后台写者，写的时候新来的快照只替换待写值，
+    /// 写完再接着写最新的一份。读写都串行在 _writeGate 上，临时文件不会互相覆盖。
     /// </summary>
-    private void NoteSaveResult(bool saved, string? error)
+    private sealed class CoalescingWriter<T> where T : class
     {
-        LastSaveFailed = !saved;
-        LastSaveError = saved ? null : error;
+        private readonly object _gate = new();
+        private readonly object _writeGate = new();
+        private readonly Func<T, (bool Saved, string? Error)> _write;
+        private readonly Action<bool, string?> _report;
+        private T? _pending;
+        private bool _hasPending;
+        private Task? _worker;
+
+        public CoalescingWriter(Func<T, (bool Saved, string? Error)> write, Action<bool, string?> report)
+        {
+            _write = write;
+            _report = report;
+        }
+
+        public void Schedule(T value)
+        {
+            lock (_gate)
+            {
+                _pending = value;
+                _hasPending = true;
+                if (_worker is null || _worker.IsCompleted)
+                {
+                    _worker = Task.Run(Drain);
+                }
+            }
+        }
+
+        private void Drain()
+        {
+            while (true)
+            {
+                T value;
+                lock (_gate)
+                {
+                    if (!_hasPending)
+                    {
+                        _worker = null;
+                        return;
+                    }
+
+                    value = _pending!;
+                    _pending = null;
+                    _hasPending = false;
+                }
+
+                WriteAndReport(value);
+            }
+        }
+
+        private void WriteAndReport(T value)
+        {
+            (bool Saved, string? Error) result;
+            try
+            {
+                lock (_writeGate)
+                {
+                    result = _write(value);
+                }
+            }
+            catch (Exception ex)
+            {
+                result = (false, ex.Message);
+            }
+
+            _report(result.Saved, result.Error);
+        }
+
+        /// <summary>同步落完最后一次；最多等 timeout，不无限阻塞退出。</summary>
+        public void Flush(TimeSpan timeout)
+        {
+            var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+            while (true)
+            {
+                Task? worker;
+                lock (_gate)
+                {
+                    worker = _worker;
+                }
+
+                if (worker is not null && !worker.IsCompleted)
+                {
+                    var remaining = Math.Max(0, deadline - Environment.TickCount64);
+                    try
+                    {
+                        worker.Wait((int)remaining);
+                    }
+                    catch (Exception)
+                    {
+                        // 写者的异常已经在 WriteAndReport 里兜住；这里只负责等它结束。
+                    }
+                }
+
+                T value;
+                bool hasPending;
+                lock (_gate)
+                {
+                    hasPending = _hasPending;
+                    value = _pending!;
+                    if (hasPending)
+                    {
+                        _pending = null;
+                        _hasPending = false;
+                    }
+                }
+
+                if (hasPending)
+                {
+                    WriteAndReport(value);
+                    continue;
+                }
+
+                lock (_gate)
+                {
+                    if (_worker is null || _worker.IsCompleted)
+                    {
+                        return;
+                    }
+                }
+
+                if (Environment.TickCount64 >= deadline)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 设置与阅读记录是两个文件，但失败只有一处要说（书架底部那一行）。
+    /// 两边各自记失败再汇总：一个成功不能把另一个的失败抹掉。
+    /// </summary>
+    private void NoteSaveResult(bool isConfig, bool saved, string? error)
+    {
+        if (isConfig)
+        {
+            _configSaveFailed = !saved;
+            _configSaveError = saved ? null : error;
+        }
+        else
+        {
+            _progressSaveFailed = !saved;
+            _progressSaveError = saved ? null : error;
+        }
+
+        var failed = _configSaveFailed || _progressSaveFailed;
+        var message = _configSaveFailed ? _configSaveError : _progressSaveFailed ? _progressSaveError : null;
+        if (LastSaveFailed == failed && LastSaveError == message)
+        {
+            return;
+        }
+
+        LastSaveFailed = failed;
+        LastSaveError = message;
+        // 失败是后台写者发现的，书架页可能已经画好了；状态变了要主动刷那一行。
+        _manage?.RefreshSaveStatus();
     }
 
     public void UpdateBehavior(BehaviorConfig behavior)
@@ -479,6 +706,29 @@ internal sealed class AppHost : IDisposable
     /// </summary>
     public void AdjustFontSize(int steps)
     {
+        // 连续滚轮只累计，停下 80ms 后统一重排/落盘一次——每格都整章重排会明显卡顿。
+        // 每来一格先把已有累计夹进 [Min, Max] 再加，越界的格不留在账上，
+        // 否则到顶后再往回滚，前几格会被当初的越界量吃掉。
+        var profile = _config.CurrentProfile;
+        _pendingFontSteps = FontZoom.Clamp(FontZoom.Clamp(profile.FontSize + _pendingFontSteps) + steps) - profile.FontSize;
+        if (Math.Abs(_pendingFontSteps) < 0.0001)
+        {
+            _pendingFontSteps = 0;
+        }
+
+        _fontZoomTimer.Stop();
+        _fontZoomTimer.Start();
+    }
+
+    private void ApplyPendingFontSize()
+    {
+        var steps = _pendingFontSteps;
+        _pendingFontSteps = 0;
+        if (Math.Abs(steps) < 0.0001)
+        {
+            return;
+        }
+
         var profile = _config.CurrentProfile;
         var size = FontZoom.Clamp(profile.FontSize + steps);
         if (Math.Abs(size - profile.FontSize) < 0.0001)
@@ -875,7 +1125,8 @@ internal sealed class AppHost : IDisposable
             return;
         }
 
-        var inside = IsCursorInsideReadingWindow();
+        // 钩子已经把坐标送进来了，直接用，别再调一次 GetCursorPos/GetWindowRect。
+        var inside = IsCursorInsideReadingWindow(x, y);
         if (inside == _cursorInside)
         {
             return;
@@ -1154,6 +1405,7 @@ internal sealed class AppHost : IDisposable
                 if (!_reading.IsVisible)
                 {
                     _reading.Show();
+                    NotifyReadingBoundsChanged();
 
                     // 唤起即视为重新开始阅读：按配置同步一次（见 SyncSettings.OnSummon），
                     // 该次请求的结论同时用于刷新徽章与页脚的服务端状态。
@@ -1204,15 +1456,45 @@ internal sealed class AppHost : IDisposable
             return false;
         }
 
-        var handle = _reading.Handle;
-        if (handle == IntPtr.Zero ||
-            !NativeMethods.GetWindowRect(handle, out var rect) ||
-            !NativeMethods.TryGetCursorPosition(out var x, out var y))
+        return NativeMethods.TryGetCursorPosition(out var x, out var y) && IsCursorInsideReadingWindow(x, y);
+    }
+
+    /// <summary>
+    /// 鼠标钩子每帧都要问的判定：直接用钩子送来的坐标 + 缓存的窗口矩形，不碰 user32。
+    /// </summary>
+    public bool IsCursorInsideReadingWindow(int x, int y)
+    {
+        if (_reading is null || !_reading.IsVisible)
         {
             return false;
         }
 
-        return x >= rect.Left && x < rect.Right && y >= rect.Top && y < rect.Bottom;
+        if (!_readingRectValid)
+        {
+            RefreshReadingRect();
+        }
+
+        var rect = _readingRect;
+        return rect.Width > 0 && x >= rect.Left && x < rect.Right && y >= rect.Top && y < rect.Bottom;
+    }
+
+    /// <summary>阅读窗移动/缩放/显隐后刷新缓存的屏幕矩形（由阅读窗的 WM_MOVE/WM_SIZE 调进来）。</summary>
+    public void NotifyReadingBoundsChanged()
+    {
+        _readingRectValid = false;
+        RefreshReadingRect();
+    }
+
+    private void RefreshReadingRect()
+    {
+        var handle = _reading?.Handle ?? IntPtr.Zero;
+        if (handle == IntPtr.Zero || !NativeMethods.GetWindowRect(handle, out var rect))
+        {
+            return;
+        }
+
+        _readingRect = rect;
+        _readingRectValid = true;
     }
 
     // ---- 管理窗 ----
@@ -1231,11 +1513,7 @@ internal sealed class AppHost : IDisposable
         // 不给页码就停在上次那一页——"把管理窗还给我"不该顺手把正在看的那页换掉。
         var target = page ?? _manage.CurrentPage;
 
-        if (target == ManagePage.Bookshelf)
-        {
-            _ = _manage.RefreshBookshelfAsync();
-        }
-
+        // 书架刷新由 ShowPage 负责；这里再刷一次会把刚发出的 web 请求取消重发。
         // 管理窗自己不再置顶；阅读窗临时退出置顶层，管理窗激活后就在它上面。
         _reading?.SetTopmost(false);
 
@@ -2520,6 +2798,10 @@ internal sealed class AppHost : IDisposable
         // Dispose 里还会各摘一次，两者都是幂等的。
         _mouse?.Dispose();
         _hotkeys?.Dispose();
+
+        // 去抖中的字号改动先落地，别让最后一次滚轮白滚。
+        _fontZoomTimer.Stop();
+        ApplyPendingFontSize();
 
         PersistAnchor();
 

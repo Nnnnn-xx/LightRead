@@ -37,6 +37,8 @@ internal static class NativeMethods
     public const uint WdaNone = 0x00000000;
     public const uint WdaExcludeFromCapture = 0x00000011;
 
+    public const int WmMove = 0x0003;
+    public const int WmSize = 0x0005;
     public const int WmNcCalcSize = 0x0083;
     public const int WmNcPaint = 0x0085;
     public const int WmNcActivate = 0x0086;

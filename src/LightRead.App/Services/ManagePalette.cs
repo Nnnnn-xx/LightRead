@@ -12,18 +12,30 @@ namespace LightRead.App.Services;
 /// 换主题时只改这些实例的 Color，已经挂在控件上的引用会自己跟着变，
 /// 不必遍历控件树，也不会把输入框里正在编辑的内容弄丢。
 ///
+/// 整体是单色的：黑、白、灰承担全部层级，只有状态点与错误提示保留一点必要的语义色。
+///
 /// 唯一的纪律：<b>这些实例绝不能进样式或资源字典</b>。WPF 封样式、封资源字典时会把里面的
 /// Freezable 一起冻结，之后再改它们的 Color 就会抛"处于只读状态"。
 /// 样式那一侧一律用一次性副本（见 ManageWindow.Fresh）。
 /// </summary>
 internal sealed class ManagePalette
 {
+    /// <summary>窗口与侧栏底色。</summary>
     public SolidColorBrush WindowBackground { get; } = new();
 
+    /// <summary>内容区底色。比侧栏亮一档，卡片浮在上面。</summary>
+    public SolidColorBrush ContentBackground { get; } = new();
+
+    /// <summary>卡片、面板、默认按钮底色。</summary>
     public SolidColorBrush Surface { get; } = new();
 
+    /// <summary>输入框底色。</summary>
     public SolidColorBrush Input { get; } = new();
 
+    /// <summary>悬停态填充。</summary>
+    public SolidColorBrush Hover { get; } = new();
+
+    /// <summary>发丝边框。</summary>
     public SolidColorBrush Border { get; } = new();
 
     public SolidColorBrush Text { get; } = new();
@@ -32,54 +44,56 @@ internal sealed class ManagePalette
 
     public SolidColorBrush StrongText { get; } = new();
 
+    /// <summary>主操作、选中态、开关打开：浅色下是纯黑，深色下是近白。</summary>
+    public SolidColorBrush Accent { get; } = new();
+
+    /// <summary>压在 Accent 上的文字。</summary>
+    public SolidColorBrush AccentText { get; } = new();
+
     public SolidColorBrush Warning { get; } = new();
 
     public SolidColorBrush CoverPlaceholder { get; } = new();
 
-    /// <summary>
-    /// 书架上「本地 / web」那两个来源标签的底色。两者靠<b>色相</b>分开（本地偏蓝、web 偏紫），
-    /// 不只差深浅——只差深浅，一眼扫过去是分不出来的。字色不另开一档：
-    /// 这两档底色在浅色下够浅、在深色下够亮，常规的 Text 在上面都读得清。
-    /// </summary>
-    public SolidColorBrush LocalBadge { get; } = new();
+    /// <summary>来源标签（本地 / web）的底色。单色体系里两者只靠文字区分，不靠色相。</summary>
+    public SolidColorBrush Badge { get; } = new();
 
-    public SolidColorBrush WebBadge { get; } = new();
-
-    /// <summary>
-    /// 服务端状态徽章的那颗点。单独开键、不复用 SwitchOn / Warning：
-    /// 开关的绿得能在深色下当胶囊底色（要暗），而这里要的是一颗一眼可辨的小点（要亮），
-    /// 两者的明度要求正好相反，共用一个值必然有一头不对。
-    /// </summary>
+    /// <summary>服务端状态徽章的那颗点。正常状态用前景色，异常才用克制的红。</summary>
     public SolidColorBrush StatusOk { get; } = new();
 
     public SolidColorBrush StatusBad { get; } = new();
 
+    /// <summary>选中行、按下态、当前项的浅填充。</summary>
     public SolidColorBrush CurrentChapter { get; } = new();
 
     public SolidColorBrush ErrorSurface { get; } = new();
 
-    /// <summary>
-    /// 开关的两个轨道色。单独开键、不走 Accent：Accent 是半透明叠色，铺在卡片上
-    /// 只有一层淡淡的灰（浅色下 ≈ #D9D9D9），拿它当"开"根本看不出来；
-    /// 而关了的时候又不描边，底色得自己立住。值与 CoverPlaceholder 相同，
-    /// 但它名字里写的是封面占位——两者各自单独调，不要合并。
-    /// </summary>
     public SolidColorBrush SwitchOff { get; } = new();
 
     public SolidColorBrush SwitchOn { get; } = new();
 
+    public SolidColorBrush SwitchKnob { get; } = new();
+
+    public SolidColorBrush SwitchKnobOn { get; } = new();
+
     // 资源键。样式与控件模板通过 DynamicResource 引用它们。
     public const string WindowKey = "Manage.Window";
+    public const string ContentKey = "Manage.Content";
     public const string SurfaceKey = "Manage.Surface";
     public const string InputKey = "Manage.Input";
+    public const string HoverKey = "Manage.Hover";
     public const string BorderKey = "Manage.Border";
     public const string TextKey = "Manage.Text";
     public const string DimTextKey = "Manage.DimText";
     public const string StrongTextKey = "Manage.StrongText";
     public const string AccentKey = "Manage.Accent";
+    public const string AccentTextKey = "Manage.AccentText";
+    public const string CurrentChapterKey = "Manage.CurrentChapter";
     public const string ErrorSurfaceKey = "Manage.ErrorSurface";
     public const string SwitchOffKey = "Manage.SwitchOff";
     public const string SwitchOnKey = "Manage.SwitchOn";
+    public const string SwitchKnobKey = "Manage.SwitchKnob";
+    public const string SwitchKnobOnKey = "Manage.SwitchKnobOn";
+    public const string BadgeKey = "Manage.Badge";
 
     /// <summary>
     /// 把这一档的颜色以<b>副本</b>写进资源字典。必须是副本：进了资源字典的画刷会被 WPF 冻结，
@@ -90,16 +104,23 @@ internal sealed class ManagePalette
     public void Publish(ResourceDictionary target)
     {
         target[WindowKey] = new SolidColorBrush(WindowBackground.Color);
+        target[ContentKey] = new SolidColorBrush(ContentBackground.Color);
         target[SurfaceKey] = new SolidColorBrush(Surface.Color);
         target[InputKey] = new SolidColorBrush(Input.Color);
+        target[HoverKey] = new SolidColorBrush(Hover.Color);
         target[BorderKey] = new SolidColorBrush(Border.Color);
         target[TextKey] = new SolidColorBrush(Text.Color);
         target[DimTextKey] = new SolidColorBrush(DimText.Color);
         target[StrongTextKey] = new SolidColorBrush(StrongText.Color);
-        target[AccentKey] = new SolidColorBrush(CurrentChapter.Color);
+        target[AccentKey] = new SolidColorBrush(Accent.Color);
+        target[AccentTextKey] = new SolidColorBrush(AccentText.Color);
+        target[CurrentChapterKey] = new SolidColorBrush(CurrentChapter.Color);
         target[ErrorSurfaceKey] = new SolidColorBrush(ErrorSurface.Color);
         target[SwitchOffKey] = new SolidColorBrush(SwitchOff.Color);
         target[SwitchOnKey] = new SolidColorBrush(SwitchOn.Color);
+        target[SwitchKnobKey] = new SolidColorBrush(SwitchKnob.Color);
+        target[SwitchKnobOnKey] = new SolidColorBrush(SwitchKnobOn.Color);
+        target[BadgeKey] = new SolidColorBrush(Badge.Color);
     }
 
     public void ApplyTheme(ManageThemeMode mode)
@@ -116,46 +137,53 @@ internal sealed class ManagePalette
     {
         if (light)
         {
-            Set(WindowBackground, 0xF3, 0xF3, 0xF3);
+            Set(WindowBackground, 0xF2, 0xF2, 0xF2);
+            Set(ContentBackground, 0xFA, 0xFA, 0xFA);
             Set(Surface, 0xFF, 0xFF, 0xFF);
             Set(Input, 0xFF, 0xFF, 0xFF);
-            Set(Border, 0xD8, 0xD8, 0xD8);
-            Set(Text, 0x1A, 0x1A, 0x1A);
+            Set(Hover, 0xEB, 0xEB, 0xEB);
+            Set(Border, 0xE4, 0xE4, 0xE4);
+            Set(Text, 0x1C, 0x1C, 0x1C);
             Set(DimText, 0x6A, 0x6A, 0x6A);
-            Set(StrongText, 0x00, 0x00, 0x00);
-            Set(Warning, 0xB2, 0x50, 0x00);
-            Set(CoverPlaceholder, 0xE2, 0xE2, 0xE2);
-            Set(LocalBadge, 0xD5, 0xE7, 0xF8);
-            Set(WebBadge, 0xE5, 0xDC, 0xF7);
-            Set(StatusOk, 0x2E, 0x7D, 0x32);
-            Set(StatusBad, 0xC6, 0x28, 0x28);
-            Set(ErrorSurface, 0xFD, 0xE7, 0xE7);
-            Set(SwitchOff, 0xE2, 0xE2, 0xE2);
-            // 浅色下用绿 300（#81C784）。不用更浅的绿 200：那个亮度（对比度 ≈ 1.35）
-            // 和原来的灰差不多，等于换了个色调、没解决"看不清"。
-            Set(SwitchOn, 0x81, 0xC7, 0x84);
-            CurrentChapter.Color = Color.FromArgb(0x26, 0x00, 0x00, 0x00);
+            Set(StrongText, 0x0A, 0x0A, 0x0A);
+            Set(Accent, 0x11, 0x11, 0x11);
+            Set(AccentText, 0xFF, 0xFF, 0xFF);
+            Set(Warning, 0x9A, 0x5B, 0x00);
+            Set(CoverPlaceholder, 0xED, 0xED, 0xED);
+            Set(Badge, 0xF0, 0xF0, 0xF0);
+            Set(StatusOk, 0x11, 0x11, 0x11);
+            Set(StatusBad, 0xC0, 0x39, 0x2B);
+            Set(CurrentChapter, 0xE1, 0xE1, 0xE1);
+            Set(ErrorSurface, 0xFB, 0xED, 0xED);
+            Set(SwitchOff, 0xD4, 0xD4, 0xD4);
+            Set(SwitchOn, 0x11, 0x11, 0x11);
+            Set(SwitchKnob, 0xFF, 0xFF, 0xFF);
+            Set(SwitchKnobOn, 0xFF, 0xFF, 0xFF);
         }
         else
         {
-            Set(WindowBackground, 0x20, 0x20, 0x20);
-            Set(Surface, 0x2C, 0x2C, 0x2C);
-            Set(Input, 0x33, 0x33, 0x33);
-            Set(Border, 0x45, 0x45, 0x45);
-            Set(Text, 0xD0, 0xD0, 0xD0);
-            Set(DimText, 0x92, 0x92, 0x92);
+            Set(WindowBackground, 0x11, 0x11, 0x12);
+            Set(ContentBackground, 0x16, 0x16, 0x17);
+            Set(Surface, 0x1C, 0x1C, 0x1E);
+            Set(Input, 0x23, 0x23, 0x25);
+            Set(Hover, 0x29, 0x29, 0x2D);
+            Set(Border, 0x2E, 0x2E, 0x31);
+            Set(Text, 0xE4, 0xE4, 0xE6);
+            Set(DimText, 0x9A, 0x9A, 0x9F);
             Set(StrongText, 0xFF, 0xFF, 0xFF);
-            Set(Warning, 0xE0, 0x90, 0x60);
-            Set(CoverPlaceholder, 0x3A, 0x3A, 0x3A);
-            Set(LocalBadge, 0x2A, 0x4A, 0x70);
-            Set(WebBadge, 0x4A, 0x3A, 0x7A);
-            Set(StatusOk, 0x66, 0xBB, 0x6A);
-            Set(StatusBad, 0xEF, 0x53, 0x50);
-            Set(ErrorSurface, 0x5A, 0x28, 0x28);
-            Set(SwitchOff, 0x3A, 0x3A, 0x3A);
-            // 深色下同一颗绿要压深一档：浅绿铺在 #2C2C2C 上会变成一颗很亮的胶囊。
-            Set(SwitchOn, 0x4C, 0x8F, 0x5C);
-            CurrentChapter.Color = Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF);
+            Set(Accent, 0xF2, 0xF2, 0xF2);
+            Set(AccentText, 0x11, 0x11, 0x12);
+            Set(Warning, 0xD9, 0xA0, 0x5B);
+            Set(CoverPlaceholder, 0x2A, 0x2A, 0x2D);
+            Set(Badge, 0x2A, 0x2A, 0x2D);
+            Set(StatusOk, 0xF2, 0xF2, 0xF2);
+            Set(StatusBad, 0xE5, 0x73, 0x68);
+            Set(CurrentChapter, 0x34, 0x34, 0x3A);
+            Set(ErrorSurface, 0x3A, 0x1F, 0x1F);
+            Set(SwitchOff, 0x3A, 0x3A, 0x3E);
+            Set(SwitchOn, 0xF2, 0xF2, 0xF2);
+            Set(SwitchKnob, 0x1C, 0x1C, 0x1E);
+            Set(SwitchKnobOn, 0x11, 0x11, 0x12);
         }
     }
 

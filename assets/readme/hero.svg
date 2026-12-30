@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="380" viewBox="0 0 1200 380"
+     role="img" aria-labelledby="title desc">
+  <title id="title">LightRead — 融进背景的桌面阅读器</title>
+  <desc id="desc">黑白配色的 LightRead 标题、三个快捷键提示，以及一个文字逐行淡入背景的阅读窗示意。</desc>
+
+  <rect width="1200" height="380" rx="24" fill="#0B0B0C"/>
+
+  <g id="title-block">
+    <text x="64" y="86" font-family="ui-monospace, SFMono-Regular, Consolas, monospace"
+          font-size="18" letter-spacing="2" fill="#8B8B90">WINDOWS DESKTOP READER · .NET 10</text>
+
+    <text x="64" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="94" font-weight="600" letter-spacing="-1.5" fill="#FFFFFF">LightRead</text>
+
+    <text x="64" y="240" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="38" font-weight="500" fill="#F4F4F2">融进背景的桌面阅读器</text>
+
+    <text x="64" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="22" fill="#A8A8AD">本地 txt / epub 与 Legado 服务端，随时隐藏，原位唤回</text>
+
+    <g id="key-hints" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif" font-size="18">
+      <rect x="64" y="322" width="82" height="32" rx="8" fill="#151517" stroke="#3A3A3F"/>
+      <text x="105" y="344" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#E8E8EA">Alt+H</text>
+      <text x="158" y="344" fill="#8B8B90">总开关</text>
+
+      <rect x="274" y="322" width="34" height="32" rx="8" fill="#151517" stroke="#3A3A3F"/>
+      <text x="291" y="344" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#E8E8EA">M</text>
+      <text x="320" y="344" fill="#8B8B90">菜单</text>
+
+      <rect x="422" y="322" width="82" height="32" rx="8" fill="#151517" stroke="#3A3A3F"/>
+      <text x="463" y="344" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" fill="#E8E8EA">Alt+M</text>
+      <text x="516" y="344" fill="#8B8B90">管理窗</text>
+    </g>
+  </g>
+
+  <g id="reading-window">
+    <text x="806" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="18" fill="#8B8B90">阅读窗 · 文字逐行淡入背景</text>
+
+    <!-- 隐藏后留在原位的唤起区 -->
+    <rect x="808" y="106" width="332" height="228" rx="14" fill="none"
+          stroke="#3A3A3F" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+    <rect x="788" y="86" width="332" height="228" rx="14" fill="#141416" stroke="#2E2E33" stroke-width="1.5"/>
+
+    <text x="812" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="20" font-weight="600" fill="#F4F4F2">第一章 山雨</text>
+
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+       font-size="17" fill="#F4F4F2">
+      <text x="812" y="160" fill-opacity="1">雨落在瓦上，声音很轻。</text>
+      <text x="812" y="184" fill-opacity="0.72">窗外的灯一盏一盏亮起来。</text>
+      <text x="812" y="208" fill-opacity="0.48">他合上书，听见脚步声。</text>
+      <text x="812" y="232" fill-opacity="0.28">风从窗缝里进来。</text>
+      <text x="812" y="256" fill-opacity="0.14">纸页沙沙作响。</text>
+    </g>
+
+    <text x="812" y="294" font-family="ui-monospace, SFMono-Regular, Consolas, monospace"
+          font-size="14" fill="#6E6E74">第 1 页 / 共 2 页</text>
+
+    <text x="808" y="364" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
+          font-size="16" fill="#6E6E74">鼠标移开后，只剩原位一个唤起区</text>
+  </g>
+</svg>

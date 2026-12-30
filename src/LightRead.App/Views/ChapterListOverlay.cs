@@ -35,7 +35,7 @@ internal sealed class ChapterListOverlay : Grid
     private const string RowTemplateSource = """
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-          <Border x:Name="Row" Background="Transparent" Padding="6,4">
+          <Border x:Name="Row" Background="Transparent" CornerRadius="6" Padding="12,7">
             <TextBlock Text="{Binding Title}"
                        Foreground="__FG__"
                        __OVERFLOW__ />
@@ -77,10 +77,11 @@ internal sealed class ChapterListOverlay : Grid
         <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
           <ControlTemplate x:Key="SearchBox" TargetType="TextBox">
-            <Border x:Name="Bd" CornerRadius="6"
+            <Border x:Name="Bd" CornerRadius="8"
                     Background="__INPUT__" BorderBrush="__DIM__" BorderThickness="1">
+              <!-- 不在这里接 Padding：TextBoxBase 自己会把 Padding 给内容宿主，
+                   再接一次就是上下左右各叠两倍（搜索框会被撑得比同排按钮高一截）。 -->
               <ScrollViewer x:Name="PART_ContentHost"
-                            Margin="{TemplateBinding Padding}"
                             VerticalAlignment="Center" />
             </Border>
             <ControlTemplate.Triggers>
@@ -91,8 +92,8 @@ internal sealed class ChapterListOverlay : Grid
           </ControlTemplate>
 
           <ControlTemplate x:Key="FlatButton" TargetType="Button">
-            <Border x:Name="Bd" CornerRadius="6"
-                    Background="__INPUT__" BorderBrush="__DIM__" BorderThickness="1">
+            <Border x:Name="Bd" CornerRadius="8"
+                    Background="__BG__" BorderBrush="__DIM__" BorderThickness="1">
               <ContentPresenter Margin="{TemplateBinding Padding}"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center" />
@@ -106,6 +107,27 @@ internal sealed class ChapterListOverlay : Grid
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
+
+          <Style x:Key="RowItem" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="__FG__" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="Bd" CornerRadius="6" Background="Transparent">
+                    <ContentPresenter />
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter TargetName="Bd" Property="Background" Value="__HOVER__" />
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
         </ResourceDictionary>
         """;
 
@@ -119,26 +141,29 @@ internal sealed class ChapterListOverlay : Grid
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        var header = new Grid { Margin = new Thickness(6, 6, 6, 4) };
+        var header = new Grid { Margin = new Thickness(18, 16, 18, 8) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        _search.Padding = new Thickness(5, 3, 5, 3);
+        _search.Padding = new Thickness(10, 6, 10, 6);
+        _search.FontSize = 13;
         _search.BorderThickness = new Thickness(1);
         _search.TextChanged += (_, _) => ApplyFilter();
         SetColumn(_search, 0);
         header.Children.Add(_search);
 
         _rule.Content = "目录规则";
-        _rule.Padding = new Thickness(10, 3, 10, 3);
-        _rule.Margin = new Thickness(6, 0, 0, 0);
+        _rule.Padding = new Thickness(12, 6, 12, 6);
+        _rule.Margin = new Thickness(8, 0, 0, 0);
+        _rule.FontSize = 13;
         _rule.BorderThickness = new Thickness(1);
         _rule.Visibility = Visibility.Collapsed;
         _rule.Click += (_, _) => ShowRulePicker();
 
         _close.Content = "返回";
-        _close.Padding = new Thickness(10, 3, 10, 3);
-        _close.Margin = new Thickness(6, 0, 0, 0);
+        _close.Padding = new Thickness(12, 6, 12, 6);
+        _close.Margin = new Thickness(8, 0, 0, 0);
+        _close.FontSize = 13;
         _close.BorderThickness = new Thickness(1);
         _close.Click += (_, _) => _onClose();
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
@@ -151,12 +176,13 @@ internal sealed class ChapterListOverlay : Grid
         Children.Add(header);
 
         _status.FontSize = 11;
-        _status.Margin = new Thickness(8, 0, 8, 4);
+        _status.Margin = new Thickness(20, 0, 20, 10);
         SetRow(_status, 1);
         Children.Add(_status);
 
         _list.BorderThickness = new Thickness(0);
         _list.Background = Brushes.Transparent;
+        _list.Margin = new Thickness(12, 0, 12, 0);
         _list.SelectionChanged += OnSelectionChanged;
         SetRow(_list, 2);
         Children.Add(_list);
@@ -164,8 +190,9 @@ internal sealed class ChapterListOverlay : Grid
         // 右下角悬浮的「回到当前章」：目录拖得很远时一点就回来。
         // 与列表同格、加在它之后，所以浮在列表上面。
         _locate.Content = "回到当前章";
-        _locate.Padding = new Thickness(12, 6, 12, 6);
-        _locate.Margin = new Thickness(0, 0, 14, 14);
+        _locate.Padding = new Thickness(14, 7, 14, 7);
+        // 右边距让开列表的竖向滚动条（列表右边距 12 + 滚动条 8），按钮不压住轨道。
+        _locate.Margin = new Thickness(0, 0, 32, 20);
         _locate.HorizontalAlignment = HorizontalAlignment.Right;
         _locate.VerticalAlignment = VerticalAlignment.Bottom;
         _locate.Click += (_, _) => ScrollToCurrent();
@@ -197,6 +224,7 @@ internal sealed class ChapterListOverlay : Grid
         _list.Foreground = _foreground;
 
         _list.ItemTemplate = BuildTemplate();
+        _list.ItemContainerStyle = _controls?["RowItem"] as Style;
     }
 
     /// <summary>按当前这本书重建章节列表。</summary>
@@ -279,6 +307,7 @@ internal sealed class ChapterListOverlay : Grid
     {
         var dictionary = (ResourceDictionary)XamlReader.Parse(
             ControlsSource
+                .Replace("__BG__", ScreenColor.ToHex(_background.Color))
                 .Replace("__INPUT__", ScreenColor.ToHex(_input.Color))
                 .Replace("__DIM__", ScreenColor.ToHex(_dim.Color))
                 .Replace("__FG__", ScreenColor.ToHex(_foreground.Color))
@@ -310,7 +339,8 @@ internal sealed class ChapterListOverlay : Grid
         {
             Text = "目录规则",
             Foreground = _foreground,
-            FontSize = 14,
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(2, 0, 0, 6),
         };
 
@@ -318,9 +348,10 @@ internal sealed class ChapterListOverlay : Grid
         {
             Text = "自动挑选会从「已启用」的规则里挑最合适的一条。换一条之后目录立即重切，阅读位置按全书偏移迁过去。",
             Foreground = _dim,
-            FontSize = 11,
+            FontSize = 12,
+            LineHeight = 18,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(2, 0, 2, 8),
+            Margin = new Thickness(2, 0, 2, 10),
         };
 
         var list = new ListBox
@@ -329,6 +360,7 @@ internal sealed class ChapterListOverlay : Grid
             Background = Brushes.Transparent,
             Foreground = _foreground,
             ItemTemplate = BuildRuleTemplate(),
+            ItemContainerStyle = _controls?["RowItem"] as Style,
             ItemsSource = BuildRuleRows(),
         };
 
@@ -345,16 +377,16 @@ internal sealed class ChapterListOverlay : Grid
         {
             Content = "取消",
             Foreground = _foreground,
-            Padding = new Thickness(10, 3, 10, 3),
+            Padding = new Thickness(14, 6, 14, 6),
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0, 12, 0, 0),
             Template = _controls?["FlatButton"] as ControlTemplate,
         };
 
         cancel.Click += (_, _) => RemoveRuleLayer();
 
-        var panel = new Grid { Margin = new Thickness(12) };
+        var panel = new Grid { Margin = new Thickness(20) };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });

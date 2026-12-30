@@ -34,14 +34,16 @@ internal sealed class ReadingWindow : Window
 
     private readonly AppHost _host;
     private readonly Grid _root = new();
-    private readonly Grid _pageHost = new();
+    private readonly Grid _pageHost = new() { ClipToBounds = true };
 
     /// <summary>章节首页顶部的章节名。</summary>
     private readonly TextBlock _chapterHeading = new();
 
     /// <summary>菜单叠加层的按钮。换配色时要跟着变，所以留一份引用。</summary>
     private readonly List<Button> _hubButtons = [];
-    private readonly PageRenderer _renderer = new();
+    /// <summary>菜单里那排次要动作（拉取 / 上传进度）：无边框，只在悬停时浮出底色。</summary>
+    private readonly List<Button> _hubGhostButtons = [];
+    private readonly PageRenderer _renderer = new() { ClipToBounds = true };
     /// <summary>
     /// 页脚：左侧为服务端状态，右侧为章节进度。两端对齐，所以用 Grid 而不是一个文本控件；
     /// 是否显示由外观配置决定，见 <see cref="LightRead.Core.Config.FooterOptions.Show"/>。
@@ -53,6 +55,15 @@ internal sealed class ReadingWindow : Window
     private readonly Grid _hubOverlay = new();
     private readonly TextBlock _hubTitle = new();
     private readonly Grid _onboarding = new();
+    private readonly SolidColorBrush _onboardingBack = new();
+    private readonly SolidColorBrush _onboardingText = new();
+    private readonly SolidColorBrush _onboardingDim = new();
+    private readonly SolidColorBrush _messageBack = new();
+    private readonly SolidColorBrush _messageBorder = new();
+    private readonly SolidColorBrush _messageTextBrush = new();
+    private readonly SolidColorBrush _toastBack = new();
+    private readonly SolidColorBrush _toastBorder = new();
+    private readonly SolidColorBrush _toastTextBrush = new();
     private readonly ChapterListOverlay _chapters;
     private readonly Border _message = new();
     private readonly Button _retry = new();
@@ -84,6 +95,12 @@ internal sealed class ReadingWindow : Window
     /// <summary>Ctrl+滚轮改字号攒的增量：触控板一格会给好几次小 Delta（见 FontZoom.NotchStep）。</summary>
     private double _wheelFontAccum;
 
+    /// <summary>
+    /// 窗口尺寸变化去抖：拖动边缘时每个尺寸变化都整章重排会把 CPU 拉满，
+    /// 停下来（或松开鼠标）再排一次就够。
+    /// </summary>
+    private readonly DispatcherTimer _resizeRelayout = new() { Interval = TimeSpan.FromMilliseconds(70) };
+
     public ReadingWindow(AppHost host)
     {
         _host = host;
@@ -110,7 +127,16 @@ internal sealed class ReadingWindow : Window
         _root.MouseLeftButtonUp += OnRootMouseUp;
         _root.MouseWheel += OnRootMouseWheel;
         _root.MouseRightButtonUp += OnRootMouseRightButtonUp;
-        _root.SizeChanged += (_, _) => _host.Relayout();
+        _resizeRelayout.Tick += (_, _) =>
+        {
+            _resizeRelayout.Stop();
+            _host.Relayout();
+        };
+        _root.SizeChanged += (_, _) =>
+        {
+            _resizeRelayout.Stop();
+            _resizeRelayout.Start();
+        };
 
         // 窗口被拖到另一块缩放比例不同的屏幕上时，字宽会整体变一次。度量里存着 DPI，
         // 所以这里要重来一遍（换度量 → 认尺寸 → 分页 → 重画），否则断行按旧 DPI 算。
@@ -142,7 +168,7 @@ internal sealed class ReadingWindow : Window
     /// <summary>正文可用区域，就是分页用的页面盒。</summary>
     public Size PageArea => new(_renderer.ActualWidth, _renderer.ActualHeight);
 
-    public void ApplyAppearance()
+    public void ApplyAppearance(bool render = true)
     {
         var profile = _host.Profile;
         var background = ScreenColor.FromHex(profile.Background, Colors.Black);
@@ -207,24 +233,67 @@ internal sealed class ReadingWindow : Window
             HubButtonSource
                 // 静止状态就用阅读背景色本身，不衬灰底：菜单要更低调，
                 // "是个按钮"由描边交代，填充只在悬停/按下时出现。
-                .Replace("__INPUT__", ScreenColor.ToHex(background))
-                .Replace("__DIM__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.34)))
-                .Replace("__HOVER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.22)))
-                .Replace("__PRESS__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.34))));
+                .Replace("__BG__", ScreenColor.ToHex(background))
+                .Replace("__BORDER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.28)))
+                .Replace("__HOVER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.14)))
+                .Replace("__PRESS__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.24))));
+
+        var ghostTemplate = (ControlTemplate)XamlReader.Parse(
+            HubGhostSource
+                .Replace("__BG__", ScreenColor.ToHex(background))
+                .Replace("__HOVER__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.12)))
+                .Replace("__PRESS__", ScreenColor.ToHex(Blend(background, foregroundColor, 0.20))));
+
+        var foregroundBrush = new SolidColorBrush(foregroundColor);
+        var ghostBrush = new SolidColorBrush(Blend(background, foregroundColor, 0.72));
 
         foreach (var button in _hubButtons)
         {
             button.Template = buttonTemplate;
-            button.Foreground = new SolidColorBrush(foregroundColor);
+            button.Foreground = foregroundBrush;
             button.FontFamily = fontFamily;
             button.FontSize = buttonFontSize;
         }
 
+        foreach (var button in _hubGhostButtons)
+        {
+            button.Template = ghostTemplate;
+            button.Foreground = ghostBrush;
+            button.FontFamily = fontFamily;
+            button.FontSize = buttonFontSize;
+        }
+
+        // 提示带与临时提示也跟着阅读配色走，浅色背景下不再是突兀的深灰块。
+        _messageBack.Color = Blend(background, foregroundColor, 0.10);
+        _messageBorder.Color = Blend(background, foregroundColor, 0.24);
+        _messageTextBrush.Color = foregroundColor;
+        _toastBack.Color = Blend(background, foregroundColor, 0.12);
+        _toastBorder.Color = Blend(background, foregroundColor, 0.22);
+        _toastTextBrush.Color = foregroundColor;
+        _retry.Template = buttonTemplate;
+        _openShelf.Template = buttonTemplate;
+        _retry.Foreground = foregroundBrush;
+        _openShelf.Foreground = foregroundBrush;
+
+        _onboardingBack.Color = background;
+        _onboardingText.Color = foregroundColor;
+        _onboardingDim.Color = Blend(background, foregroundColor, 0.62);
+        _onboarding.Background = _onboardingBack;
+
         // 置顶也跟着设置走：直接在构造里写死 true 的话，关掉设置也会是置顶。
         Topmost = _host.Behavior.AlwaysOnTop;
 
-        _chapters.ApplyAppearance(profile);
-        RenderPage();
+        // 目录层平时是收起的，它的模板/画刷等真正打开目录时再套（OpenChapterList 里已调）；
+        // 但它此刻正开着（例如常显阅读页时在设置里换配色），就得当场跟着换。
+        if (_chaptersOpen)
+        {
+            _chapters.ApplyAppearance(profile);
+        }
+
+        if (render)
+        {
+            RenderPage();
+        }
     }
 
     /// <summary>
@@ -429,14 +498,12 @@ internal sealed class ReadingWindow : Window
 
         _root.Children.Add(grid);
 
-        _messageText.Foreground = Brushes.Gainsboro;
+        _messageText.Foreground = _messageTextBrush;
         _messageText.FontSize = 12;
         _messageText.TextWrapping = TextWrapping.Wrap;
-        _messageText.Margin = new Thickness(10);
+        _messageText.Margin = new Thickness(14, 10, 14, 4);
         _retry.Content = "重试";
-        _retry.Padding = new Thickness(10, 3, 10, 3);
-        _retry.Background = new SolidColorBrush(Color.FromArgb(255, 48, 48, 48));
-        _retry.Foreground = Brushes.Gainsboro;
+        _retry.Padding = new Thickness(12, 4, 12, 4);
         _retry.BorderThickness = new Thickness(0);
         _retry.Click += (_, _) => _ = _host.RetryAsync();
 
@@ -444,9 +511,7 @@ internal sealed class ReadingWindow : Window
         // 以前只有「重试」，想换书得先把管理窗叫回来，而它不在任务栏，那并不容易。
         _openShelf.Content = "书架";
         _openShelf.Margin = new Thickness(6, 0, 0, 0);
-        _openShelf.Padding = new Thickness(10, 3, 10, 3);
-        _openShelf.Background = new SolidColorBrush(Color.FromArgb(255, 48, 48, 48));
-        _openShelf.Foreground = Brushes.Gainsboro;
+        _openShelf.Padding = new Thickness(12, 4, 12, 4);
         _openShelf.BorderThickness = new Thickness(0);
         _openShelf.Click += (_, _) => _host.OpenManage(ManagePage.Bookshelf);
 
@@ -455,7 +520,7 @@ internal sealed class ReadingWindow : Window
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(10, 0, 10, 10),
+            Margin = new Thickness(14, 0, 14, 12),
         };
         messageActions.Children.Add(_retry);
         messageActions.Children.Add(_openShelf);
@@ -464,7 +529,11 @@ internal sealed class ReadingWindow : Window
         messagePanel.Children.Add(_messageText);
         messagePanel.Children.Add(messageActions);
 
-        _message.Background = new SolidColorBrush(Color.FromArgb(220, 40, 40, 40));
+        _message.Background = _messageBack;
+        _message.BorderBrush = _messageBorder;
+        _message.BorderThickness = new Thickness(1);
+        _message.CornerRadius = new CornerRadius(10);
+        _message.Margin = new Thickness(12);
         _message.Child = messagePanel;
         _message.VerticalAlignment = VerticalAlignment.Top;
         _message.Visibility = Visibility.Collapsed;
@@ -472,17 +541,19 @@ internal sealed class ReadingWindow : Window
 
         // 阅读页内的临时提示：不吃点击、到点自己消失。放在页脚上方居中——
         // 不压正在读的那几行，也不跟页脚抢位置。
-        _toastText.Foreground = Brushes.Gainsboro;
+        _toastText.Foreground = _toastTextBrush;
         _toastText.FontSize = 12;
         _toastText.TextWrapping = TextWrapping.Wrap;
         _toastText.TextAlignment = TextAlignment.Center;
-        _toast.Background = new SolidColorBrush(Color.FromArgb(220, 40, 40, 40));
-        _toast.CornerRadius = new CornerRadius(4);
-        _toast.Padding = new Thickness(12, 6, 12, 6);
+        _toast.Background = _toastBack;
+        _toast.BorderBrush = _toastBorder;
+        _toast.BorderThickness = new Thickness(1);
+        _toast.CornerRadius = new CornerRadius(10);
+        _toast.Padding = new Thickness(14, 7, 14, 7);
         _toast.Child = _toastText;
         _toast.HorizontalAlignment = HorizontalAlignment.Center;
         _toast.VerticalAlignment = VerticalAlignment.Bottom;
-        _toast.Margin = new Thickness(0, 0, 0, 28);
+        _toast.Margin = new Thickness(0, 0, 0, 32);
         // 这一页上左键翻下一页、右键翻上一页、三击还管显隐——提示不能把点击吃掉。
         _toast.IsHitTestVisible = false;
         _toast.Visibility = Visibility.Collapsed;
@@ -528,7 +599,8 @@ internal sealed class ReadingWindow : Window
 
         _hubTitle.TextWrapping = TextWrapping.Wrap;
         _hubTitle.TextAlignment = TextAlignment.Center;
-        _hubTitle.Margin = new Thickness(12, 0, 12, 14);
+        _hubTitle.FontWeight = FontWeights.SemiBold;
+        _hubTitle.Margin = new Thickness(12, 0, 12, 18);
         stack.Children.Add(_hubTitle);
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
@@ -543,25 +615,23 @@ internal sealed class ReadingWindow : Window
         var progressButtons = new WrapPanel
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0, 10, 0, 0),
         };
-        progressButtons.Children.Add(HubButton("拉取进度", () => _ = _host.PullProgressAsync()));
-        progressButtons.Children.Add(HubButton("上传进度", () => _ = _host.PushProgressAsync()));
+        progressButtons.Children.Add(HubButton("拉取进度", () => _ = _host.PullProgressAsync(), ghost: true));
+        progressButtons.Children.Add(HubButton("上传进度", () => _ = _host.PushProgressAsync(), ghost: true));
         stack.Children.Add(progressButtons);
 
         _hubOverlay.Children.Add(stack);
         return _hubOverlay;
     }
 
-    private Button HubButton(string text, Action action)
+    private Button HubButton(string text, Action action, bool ghost = false)
     {
         var button = new Button
         {
             Content = text,
             Margin = new Thickness(4),
-            Padding = new Thickness(10, 4, 10, 4),
-            Background = new SolidColorBrush(Color.FromArgb(255, 48, 48, 48)),
-            Foreground = Brushes.Gainsboro,
+            Padding = ghost ? new Thickness(14, 6, 14, 6) : new Thickness(16, 7, 16, 7),
             BorderThickness = new Thickness(0),
         };
 
@@ -577,13 +647,21 @@ internal sealed class ReadingWindow : Window
             action();
         };
 
-        _hubButtons.Add(button);
+        if (ghost)
+        {
+            _hubGhostButtons.Add(button);
+        }
+        else
+        {
+            _hubButtons.Add(button);
+        }
+
         return button;
     }
 
     private UIElement BuildOnboarding()
     {
-        _onboarding.Background = new SolidColorBrush(Color.FromArgb(236, 16, 16, 16));
+        _onboarding.Background = _onboardingBack;
         _onboarding.Visibility = Visibility.Collapsed;
         _onboarding.MouseLeftButtonDown += (_, e) =>
         {
@@ -596,30 +674,87 @@ internal sealed class ReadingWindow : Window
 
         _onboarding.MouseRightButtonDown += (_, e) => e.Handled = true;
 
-        var text = new TextBlock
+        var panel = new StackPanel
         {
-            Foreground = Brushes.Gainsboro,
-            FontSize = 12,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(14),
-            LineHeight = 20,
-            Text = """
-                   操作说明（点击任意处关闭）
-
-                   翻页　左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。
-                   页脚　左边显示 web 服务端状态（已连接 / 已断开 / 未配置 / 检测中），右边是本章与全书进度；可在设置页整行关闭。
-                   菜单　按 M 开合（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。
-                   目录　目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。
-                   移动　任意位置按住并拖动即移动窗口。
-                   缩放　拖动窗口边缘为系统原生缩放，支持贴边吸附。
-
-                   自动隐藏　鼠标移出窗口即隐藏；在消失位置三击可重新唤出。
-                   快捷键　总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。
-                   其余配置　配色、字号、行距、字距、页边距与全部快捷键均在设置页。
-                   """,
+            MaxWidth = 560,
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(24, 20, 24, 24),
         };
 
-        _onboarding.Children.Add(text);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "操作说明",
+            Foreground = _onboardingText,
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 2),
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "点击任意处关闭",
+            Foreground = _onboardingDim,
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 0, 14),
+        });
+        panel.Children.Add(new Border
+        {
+            Height = 1,
+            Background = _onboardingDim,
+            Opacity = 0.35,
+            Margin = new Thickness(0, 0, 0, 14),
+        });
+
+        void AddRow(string label, string desc)
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var name = new TextBlock
+            {
+                Text = label,
+                Foreground = _onboardingDim,
+                FontSize = 12,
+                LineHeight = 21,
+            };
+            Grid.SetColumn(name, 0);
+            row.Children.Add(name);
+
+            var detail = new TextBlock
+            {
+                Text = desc,
+                Foreground = _onboardingText,
+                FontSize = 13,
+                LineHeight = 21,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            Grid.SetColumn(detail, 1);
+            row.Children.Add(detail);
+            panel.Children.Add(row);
+        }
+
+        AddRow("翻页", "左键下一页、右键上一页，到章边界自动跨章；滚轮同样翻页。");
+        AddRow("页脚", "左边显示 web 服务端状态（已连接 / 已断开 / 未配置 / 检测中），右边是本章与全书进度；可在设置页整行关闭。");
+        AddRow("菜单", "按 M 开合（书架 / 目录 / 设置 / 退出程序，另起一行是拉取/上传进度）；菜单开启时首次单击仅关闭菜单。");
+        AddRow("目录", "目录层覆盖整个阅读窗，支持搜索；右下角按钮回到当前章。");
+        AddRow("移动", "任意位置按住并拖动即移动窗口。");
+        AddRow("缩放", "拖动窗口边缘为系统原生缩放，支持贴边吸附。");
+        AddRow("自动隐藏", "鼠标移出窗口即隐藏；在消失位置三击可重新唤出。");
+        AddRow("快捷键", "总开关关闭时其余快捷键全部失效；菜单与翻页翻章只在阅读页显示着时生效。");
+        AddRow("其余配置", "配色、字号、行距、字距、页边距与全部快捷键均在设置页。");
+
+        // 默认阅读窗只有 420×320，九行说明放不下——放进可滚动区域，别让下半截直接消失。
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Background = Brushes.Transparent,
+        };
+        scroll.Content = panel;
+        _onboarding.Children.Add(scroll);
         return _onboarding;
     }
 
@@ -638,8 +773,29 @@ internal sealed class ReadingWindow : Window
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                          TargetType="Button">
-          <Border x:Name="Bd" CornerRadius="6"
-                  Background="__INPUT__" BorderBrush="__DIM__" BorderThickness="1">
+          <Border x:Name="Bd" CornerRadius="8"
+                  Background="__BG__" BorderBrush="__BORDER__" BorderThickness="1">
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Center"
+                              VerticalAlignment="Center" />
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="__HOVER__" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Setter TargetName="Bd" Property="Background" Value="__PRESS__" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+        """;
+
+    /// <summary>次要动作的模板：无边框，只在悬停/按下时浮出底色。</summary>
+    private const string HubGhostSource = """
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                         TargetType="Button">
+          <Border x:Name="Bd" CornerRadius="8" Background="__BG__">
             <ContentPresenter Margin="{TemplateBinding Padding}"
                               HorizontalAlignment="Center"
                               VerticalAlignment="Center" />
@@ -748,11 +904,19 @@ internal sealed class ReadingWindow : Window
                 return IntPtr.Zero;
             }
 
+            case NativeMethods.WmMove:
+            case NativeMethods.WmSize:
+                // 窗口位置/尺寸变了：刷新缓存的屏幕矩形，鼠标钩子判定进没进窗口时不必每帧 GetWindowRect。
+                _host.NotifyReadingBoundsChanged();
+                break;
+
             case 0x0231: // WM_ENTERSIZEMOVE：拖动或缩放开始，期间不能自动隐藏
                 _host.NotifyReadingDragOrResizeStarted();
                 break;
 
             case 0x0232: // WM_EXITSIZEMOVE
+                // 松手就立刻按最终尺寸重排，不等去抖计时器。
+                _resizeRelayout.Stop();
                 _host.NotifyReadingDragOrResizeFinished();
                 break;
         }
@@ -861,7 +1025,8 @@ internal sealed class ReadingWindow : Window
 
     private void OnRootMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_chaptersOpen)
+        // 菜单与引导页盖在正文上时，滚轮不该把背后的书翻页。
+        if (_chaptersOpen || _hubOpen || _onboardingOpen)
         {
             return;
         }

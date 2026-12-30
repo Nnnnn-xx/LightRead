@@ -32,6 +32,10 @@ internal sealed class PageRenderer : FrameworkElement
 
     private double _letterSpacing;
     private Brush _foreground = Brushes.Gainsboro;
+    /// <summary>整行 FormattedText 缓存：重绘（如浮层开合）时不必重新造几十个对象。</summary>
+    private readonly Dictionary<(string Text, double Dip), FormattedText> _lineCache = new();
+    /// <summary>字距模式下的单字缓存：同一页里重复字符很多，逐字新建太贵。</summary>
+    private readonly Dictionary<(char Char, double Dip), FormattedText> _charCache = new();
 
     public void Update(
         IReadOnlyList<RenderedLine> lines,
@@ -42,6 +46,16 @@ internal sealed class PageRenderer : FrameworkElement
         double letterSpacing,
         Brush foreground)
     {
+        // 每次 RenderPage 都会新建画刷，SolidColorBrush 按引用比会永远不等；按颜色比才能跨重绘命中缓存。
+        var brushChanged = _foreground is SolidColorBrush oldBrush && foreground is SolidColorBrush newBrush
+            ? oldBrush.Color != newBrush.Color || oldBrush.Opacity != newBrush.Opacity
+            : !Equals(_foreground, foreground);
+        if (!Equals(_typeface, typeface) || Math.Abs(_fontSize - fontSize) > 0.001 || brushChanged)
+        {
+            _lineCache.Clear();
+            _charCache.Clear();
+        }
+
         _lines = lines;
         _typeface = typeface;
         _fontSize = fontSize;
@@ -78,7 +92,7 @@ internal sealed class PageRenderer : FrameworkElement
             {
                 if (Math.Abs(_letterSpacing) < 0.01)
                 {
-                    drawingContext.DrawText(Format(line.Text, pixelsPerDip), new Point(0, y));
+                    drawingContext.DrawText(LineFormat(line.Text, pixelsPerDip), new Point(0, y));
                 }
                 else
                 {
@@ -125,7 +139,7 @@ internal sealed class PageRenderer : FrameworkElement
         var x = 0.0;
         for (var i = 0; i < line.Length; i++)
         {
-            var formatted = Format(line[i].ToString(), pixelsPerDip);
+            var formatted = CharFormat(line[i], pixelsPerDip);
             drawingContext.DrawText(formatted, new Point(x, y));
             x += formatted.WidthIncludingTrailingWhitespace;
 
@@ -135,6 +149,30 @@ internal sealed class PageRenderer : FrameworkElement
                 x += _letterSpacing;
             }
         }
+    }
+
+    private FormattedText LineFormat(string text, double pixelsPerDip)
+    {
+        var key = (text, pixelsPerDip);
+        if (!_lineCache.TryGetValue(key, out var formatted))
+        {
+            formatted = Format(text, pixelsPerDip);
+            _lineCache[key] = formatted;
+        }
+
+        return formatted;
+    }
+
+    private FormattedText CharFormat(char c, double pixelsPerDip)
+    {
+        var key = (c, pixelsPerDip);
+        if (!_charCache.TryGetValue(key, out var formatted))
+        {
+            formatted = Format(c.ToString(), pixelsPerDip);
+            _charCache[key] = formatted;
+        }
+
+        return formatted;
     }
 
     private FormattedText Format(string text, double pixelsPerDip) => new(
