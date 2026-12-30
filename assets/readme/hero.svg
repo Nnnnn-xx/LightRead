@@ -2,7 +2,7 @@
      width="1200" height="380" viewBox="0 0 1200 380"
      role="img" aria-labelledby="title desc">
   <title id="title">LightRead — 融进背景的桌面阅读器</title>
-  <desc id="desc">黑白配色的 LightRead 标题、三个快捷键提示，以及一个无边框、配色可配置的阅读窗示意。</desc>
+  <desc id="desc">LightRead 标题、三个快捷键提示，以及阅读窗示意。</desc>
 
   <rect width="1200" height="380" rx="24" fill="#0B0B0C"/>
 
@@ -36,7 +36,7 @@
 
   <g id="reading-window">
     <text x="806" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
-          font-size="18" fill="#8B8B90">阅读窗 · 无边框，配色可配置</text>
+          font-size="18" fill="#8B8B90">阅读窗 · 不进任务栏，不被录屏捕获</text>
 
     <!-- 隐藏后留在原位的唤起区 -->
     <rect x="808" y="106" width="332" height="228" rx="14" fill="none"
@@ -60,6 +60,6 @@
           font-size="14" fill="#6E6E74">第 1 页 / 共 2 页</text>
 
     <text x="808" y="364" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif"
-          font-size="16" fill="#6E6E74">鼠标移开后，只剩原位一个唤起区</text>
+          font-size="16" fill="#6E6E74">鼠标移开后自动隐藏，原位保留唤起区</text>
   </g>
 </svg>
