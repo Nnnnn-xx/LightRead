@@ -6,6 +6,20 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
 
 适用于不便在屏幕上阅读小说的场景：不进入任务栏 / 托盘 / Alt+Tab，不被录屏捕获，鼠标移开后自动隐藏，在唤起区三击唤回。
 
+## 界面
+
+<p align="center">
+  <img src="./assets/readme/manage.png" width="100%" alt="管理窗 · 书架">
+</p>
+<p align="center">
+  <img src="./assets/readme/settings.png" width="100%" alt="设置 · 外观">
+</p>
+<p align="center">
+  <img src="./assets/readme/reading.png?v=2" width="100%" alt="阅读窗叠在维基百科页面上，白底与网页融为一体">
+</p>
+
+<p align="center"><sub>界面截图，书目为示例数据</sub></p>
+
 ## 下载
 
 从 [Releases](https://github.com/Nnnnn-xx/LightRead/releases) 下载，两个包任选其一：
@@ -16,22 +30,6 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
 | `...-win-x64-needs-dotnet10.exe` | 需要 [.NET 桌面运行时 10](https://dotnet.microsoft.com/download/dotnet/10.0) |
 
 首次启动进入书架页：点「导入」添加本机 txt / epub；或在左下角「服务端」填入 Legado 地址并保存。
-
-## 界面
-
-<p align="center">
-  <img src="./assets/readme/manage.png" width="49%" alt="管理窗 · 书架">
-  <img src="./assets/readme/settings.png" width="49%" alt="设置 · 外观">
-</p>
-<p align="center">
-  <img src="./assets/readme/reading.png?v=2" width="100%" alt="阅读窗叠在维基百科页面上，白底与网页融为一体">
-</p>
-
-<p align="center"><sub>界面截图，书目为示例数据</sub></p>
-
-<p align="center">
-  <img src="./assets/readme/flow.svg?v=2" width="100%" alt="显示、鼠标移开自动隐藏、原位三击唤回的三步示意">
-</p>
 
 ## 快速上手
 
@@ -49,6 +47,10 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
 | 按住拖动 | 移动阅读窗 |
 
 `M` 与方向键仅在阅读页显示时占用。管理窗左侧栏在「书架 / 设置」间切换，底部可配置服务端或退出程序；设置页「外观」可开关窗口置顶与常显阅读页。
+
+<p align="center">
+  <img src="./assets/readme/flow.svg?v=2" width="100%" alt="显示、鼠标移开自动隐藏、原位三击唤回的三步示意">
+</p>
 
 ## 功能
 
@@ -92,6 +94,10 @@ dotnet publish src/LightRead.App/LightRead.App.csproj -c Release -r win-x64 `
   --self-contained false -p:PublishSingleFile=true `
   -o release/lite
 ```
+
+## 许可
+
+本项目以 [GPL-3.0](./LICENSE) 许可发布。
 
 ## 致谢
 
