@@ -20,7 +20,11 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
 ## 界面
 
 <p align="center">
-  <img src="./assets/readme/showcase.png" width="100%" alt="LightRead 管理窗（浅色）、设置页外观（深色）与阅读窗（白底）的真实截图">
+  <img src="./assets/readme/manage.png" width="49%" alt="管理窗 · 书架">
+  <img src="./assets/readme/settings.png" width="49%" alt="设置 · 外观">
+</p>
+<p align="center">
+  <img src="./assets/readme/reading.png" width="100%" alt="阅读窗 · 正文与页脚">
 </p>
 
 <p align="center"><sub>界面截图，书目为示例数据</sub></p>
