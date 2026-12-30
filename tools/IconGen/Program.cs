@@ -6,7 +6,7 @@ using System.Windows.Media.Imaging;
 namespace IconGen;
 
 /// <summary>
-/// 把图标形状（深色圆角底 + 逐行变淡的正文行）渲染成多尺寸 .ico。
+/// 把图标形状（深色圆角底 + 一本翻开的书，右页半隐进底色）渲染成多尺寸 .ico。
 ///
 /// 不用 SVG：WPF 不支持它，而引入一个渲染库只为生成一个图标不划算。
 /// 形状在这里用 WPF 的绘图 API 重画一遍，颜色取值与 assets/lightread.svg 一致。
@@ -15,8 +15,7 @@ internal static class Program
 {
     private static readonly int[] Sizes = [16, 24, 32, 48, 64, 128, 256];
 
-    /// <summary>正文行的透明度：越往下越淡，文字一路淡进背景。</summary>
-    private static readonly double[] Opacities = [1.0, 0.66, 0.36, 0.14];
+    private const double PageOpacity = 0.45;
 
     [STAThread]
     private static void Main(string[] args)
@@ -26,28 +25,19 @@ internal static class Program
 
         foreach (var size in Sizes)
         {
-            var png = Render(size, out var bands);
+            var png = Render(size, out var pages);
             frames.Add((size, png));
 
-            // 逐档自检：数中间那一列有几条亮带。小尺寸若糊成一片，这里会先报出来。
-            Console.WriteLine($"  {size,3}px  中间列亮带 {bands} 条");
+            // 逐档自检：沿水平中线数亮段，必须正好两段（左页实、右页半隐），中间隔着一道暗缝。
+            Console.WriteLine($"  {size,3}px  中线亮段 {pages} 段");
         }
 
         File.WriteAllBytes(output, Build(frames));
         Console.WriteLine($"已写出 {output}（{frames.Count} 档）");
     }
 
-    private static byte[] Render(int size, out int bands)
+    private static byte[] Render(int size, out int pages)
     {
-        // 小尺寸换一套更少更粗的行：256 画布上 18px 的行，缩到 16px 只有 1.1px，画不出来。
-        var spec = size switch
-        {
-            <= 16 => new Spec(3, 4.0, 8.0, 1.9, 1.3),
-            <= 24 => new Spec(3, 6.0, 12.0, 2.6, 1.8),
-            <= 32 => new Spec(4, 8.0, 16.0, 3.0, 2.4),
-            _ => new Spec(4, 64.0 / 256 * size, 128.0 / 256 * size, 18.0 / 256 * size, 16.0 / 256 * size),
-        };
-
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
@@ -60,21 +50,18 @@ internal static class Program
                 size * 0.21,
                 size * 0.21);
 
-            var total = (spec.Count * spec.BarHeight) + ((spec.Count - 1) * spec.Gap);
-            var top = (size - total) / 2;
-            for (var i = 0; i < spec.Count; i++)
-            {
-                var brush = new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3))
-                {
-                    Opacity = Opacities[Math.Min(i, Opacities.Length - 1)],
-                };
-                var bar = new Rect(
-                    spec.Left,
-                    top + (i * (spec.BarHeight + spec.Gap)),
-                    spec.BarWidth,
-                    spec.BarHeight);
-                dc.DrawRoundedRectangle(brush, null, bar, spec.BarHeight / 2, spec.BarHeight / 2);
-            }
+            // 中缝在小尺寸下要留出约 2px，否则抗锯齿会把它糊成灰线、两页连成一段。
+            var gap = Math.Max(8.0, 2.0 * 256.0 / size);
+            var scale = size / 256.0;
+
+            var left = PageGeometry(scale, gap, left: true);
+            dc.DrawGeometry(new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3)), null, left);
+
+            var right = PageGeometry(scale, gap, left: false);
+            dc.DrawGeometry(
+                new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3)) { Opacity = PageOpacity },
+                null,
+                right);
         }
 
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
@@ -84,23 +71,21 @@ internal static class Program
         var pixels = new byte[stride * size];
         bitmap.CopyPixels(pixels, stride, 0);
 
-        // 沿中间那一列数亮带。
-        // 阈值不能取"够亮"（128）：四行的透明度是 1.0/0.66/0.36/0.14，
-        // 亮度约 243/170/105/58，背景 28——后两行不是"暗"，而是"和背景分得开"。
-        // 所以判据是"明显高于背景"，取 50。
+        // 沿水平中线数亮段。阈值取"明显高于背景"（背景亮度 28）。
         const int BackgroundLuminance = 28;
         const int Distinguishable = BackgroundLuminance + 22;
 
-        bands = 0;
+        pages = 0;
         var inside = false;
-        for (var y = 0; y < size; y++)
+        var midRow = size / 2;
+        for (var x = 0; x < size; x++)
         {
-            var at = (y * stride) + ((size / 2) * 4);
+            var at = (midRow * stride) + (x * 4);
             var luminance = (pixels[at] + pixels[at + 1] + pixels[at + 2]) / 3;
             var lit = luminance > Distinguishable;
             if (lit && !inside)
             {
-                bands++;
+                pages++;
             }
 
             inside = lit;
@@ -111,6 +96,50 @@ internal static class Program
         using var stream = new MemoryStream();
         encoder.Save(stream);
         return stream.ToArray();
+    }
+
+    /// <summary>
+    /// 单页路径（256 画布坐标，按 size 缩放）。左页外沿在 x=68、内沿在书脊左侧；
+    /// 右页镜像。中缝宽度随 gap 变化，小尺寸自动加宽。
+    /// </summary>
+    private static Geometry PageGeometry(double scale, double gap, bool left)
+    {
+        double sx(double x) => x * scale;
+        double sy(double y) => y * scale;
+
+        var inner = 128 - (gap / 2);
+        var outer = 68.0;
+        if (!left)
+        {
+            inner = 128 + (gap / 2);
+            outer = 188.0;
+        }
+
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            if (left)
+            {
+                ctx.BeginFigure(new Point(sx(inner), sy(86)), isFilled: true, isClosed: true);
+                ctx.LineTo(new Point(sx(76), sy(78)), true, true);
+                ctx.QuadraticBezierTo(new Point(sx(outer), sy(77)), new Point(sx(outer), sy(85)), true, true);
+                ctx.LineTo(new Point(sx(outer), sy(171)), true, true);
+                ctx.QuadraticBezierTo(new Point(sx(outer), sy(179)), new Point(sx(76), sy(180)), true, true);
+                ctx.LineTo(new Point(sx(inner), sy(188)), true, true);
+            }
+            else
+            {
+                ctx.BeginFigure(new Point(sx(inner), sy(86)), isFilled: true, isClosed: true);
+                ctx.LineTo(new Point(sx(180), sy(78)), true, true);
+                ctx.QuadraticBezierTo(new Point(sx(outer), sy(77)), new Point(sx(outer), sy(85)), true, true);
+                ctx.LineTo(new Point(sx(outer), sy(171)), true, true);
+                ctx.QuadraticBezierTo(new Point(sx(outer), sy(179)), new Point(sx(180), sy(180)), true, true);
+                ctx.LineTo(new Point(sx(inner), sy(188)), true, true);
+            }
+        }
+
+        geometry.Freeze();
+        return geometry;
     }
 
     /// <summary>拼 ICO 容器：目录 + 每档一张 PNG（Vista 以后支持 PNG 帧，不必再拼 BMP）。</summary>
@@ -146,6 +175,4 @@ internal static class Program
         writer.Flush();
         return stream.ToArray();
     }
-
-    private readonly record struct Spec(int Count, double Left, double BarWidth, double BarHeight, double Gap);
 }

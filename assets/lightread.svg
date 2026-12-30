@@ -2,11 +2,9 @@
   <title>LightRead</title>
   <rect x="16" y="16" width="224" height="224" rx="54" fill="#1C1C1C"/>
 
-  <!-- 每一行都比上一行更淡：文字一路淡进背景里。 -->
+  <!-- 翻开的书：左页实色，右页半隐进底色——阅读窗融进背景。 -->
   <g fill="#F3F3F3">
-    <rect x="64" y="70"  width="128" height="18" rx="9" fill-opacity="1"/>
-    <rect x="64" y="104" width="128" height="18" rx="9" fill-opacity="0.66"/>
-    <rect x="64" y="138" width="128" height="18" rx="9" fill-opacity="0.36"/>
-    <rect x="64" y="172" width="128" height="18" rx="9" fill-opacity="0.14"/>
+    <path d="M 124 86 L 76 78 Q 68 77 68 85 V 171 Q 68 179 76 180 L 124 188 Z"/>
+    <path d="M 132 86 L 180 78 Q 188 77 188 85 V 171 Q 188 179 180 180 L 132 188 Z" fill-opacity="0.45"/>
   </g>
 </svg>
