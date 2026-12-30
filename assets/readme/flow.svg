@@ -17,9 +17,9 @@
     <text x="84" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="18" fill="#E8E8EA">01</text>
     <text x="118" y="150" font-size="18" fill="#A8A8AD">显示</text>
     <rect x="88" y="164" width="272" height="56" rx="8" fill="#1C1C1F" stroke="#34343A"/>
-    <rect x="104" y="176" width="200" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.9"/>
-    <rect x="104" y="188" width="160" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.55"/>
-    <rect x="104" y="200" width="120" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.28"/>
+    <rect x="104" y="176" width="200" height="6" rx="3" fill="#F4F4F2"/>
+    <rect x="104" y="188" width="160" height="6" rx="3" fill="#F4F4F2"/>
+    <rect x="104" y="200" width="120" height="6" rx="3" fill="#F4F4F2"/>
   </g>
 
   <text x="402" y="188" font-size="24" fill="#6E6E74" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">→</text>
@@ -41,9 +41,9 @@
     <text x="804" y="150" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="18" fill="#E8E8EA">03</text>
     <text x="838" y="150" font-size="18" fill="#A8A8AD">原位三击 · 唤回</text>
     <rect x="808" y="164" width="272" height="56" rx="8" fill="#1C1C1F" stroke="#34343A"/>
-    <rect x="824" y="176" width="200" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.9"/>
-    <rect x="824" y="188" width="160" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.55"/>
-    <rect x="824" y="200" width="120" height="6" rx="3" fill="#F4F4F2" fill-opacity="0.28"/>
+    <rect x="824" y="176" width="200" height="6" rx="3" fill="#F4F4F2"/>
+    <rect x="824" y="188" width="160" height="6" rx="3" fill="#F4F4F2"/>
+    <rect x="824" y="200" width="120" height="6" rx="3" fill="#F4F4F2"/>
     <circle cx="1048" cy="192" r="11" fill="none" stroke="#8B8B90" stroke-opacity="0.6"/>
     <circle cx="1048" cy="192" r="3" fill="#E8E8EA"/>
   </g>
