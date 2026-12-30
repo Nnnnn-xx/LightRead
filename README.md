@@ -24,7 +24,7 @@ LightRead 是一个 Windows 桌面阅读器。正文来自本地导入的 txt / 
   <img src="./assets/readme/settings.png" width="49%" alt="设置 · 外观">
 </p>
 <p align="center">
-  <img src="./assets/readme/reading.png" width="100%" alt="阅读窗 · 正文与页脚">
+  <img src="./assets/readme/reading.png" width="100%" alt="阅读窗叠在浏览器中的维基百科页面上，白底与网页融为一体">
 </p>
 
 <p align="center"><sub>界面截图，书目为示例数据</sub></p>
